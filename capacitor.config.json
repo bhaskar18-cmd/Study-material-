@@ -1,0 +1,8 @@
+{
+  "appId": "com.bhaskar.studyboard",
+  "appName": "StudyBoard",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": true
+  }
+}

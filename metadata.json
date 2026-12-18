@@ -1,0 +1,6 @@
+{
+  "name": "StudyBoard",
+  "description": "Mobile-friendly real-time peer-to-peer collaborative study whiteboard with PDF, image annotation, zoom, and pan.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
