@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
+import type { MediaConnection } from 'peerjs';
+import {
+  ActiveSpeakerOverlay,
+  RemoteAudioPlayers,
+} from './components/ActiveSpeakerOverlay';
 import { BottomToolbar } from './components/BottomToolbar';
 import { ChatDrawer } from './components/ChatDrawer';
 import { LobbyScreen } from './components/LobbyScreen';
@@ -11,6 +16,7 @@ import {
   type WhiteboardCanvasHandle,
 } from './components/WhiteboardCanvas';
 import { usePeerRoom } from './hooks/usePeerRoom';
+import { useVoiceChat } from './hooks/useVoiceChat';
 import {
   INK_COLORS,
   type BoardPage,
@@ -56,6 +62,7 @@ export default function App() {
   const [eraserSize, setEraserSize] = useState<number>(24);
   const [scale, setScale] = useState<number>(1);
   const [selectedMediaId, setSelectedMediaId] = useState<string | null>(null);
+  const [selectedShapeId, setSelectedShapeId] = useState<string | null>(null);
   const [usersDrawerOpen, setUsersDrawerOpen] = useState(false);
   const [chatDrawerOpen, setChatDrawerOpen] = useState(false);
   const [unreadChatCount, setUnreadChatCount] = useState(0);
@@ -85,11 +92,17 @@ export default function App() {
     ) => void
   >(() => {});
 
+  const incomingCallHandlerRef = useRef<(call: MediaConnection) => void>(
+    () => {}
+  );
+
   const {
     inRoom,
     isHost,
     roomCode,
     myUserId,
+    myName,
+    peerInstance,
     users,
     boardState,
     chatMessages,
@@ -101,8 +114,10 @@ export default function App() {
     createRoom,
     joinRoom,
     leaveRoom,
+    syncMicState,
     commitStroke,
     commitShape,
+    removeShape,
     commitText,
     removeText,
     undoLastAction,
@@ -136,7 +151,31 @@ export default function App() {
         setUnreadChatCount((prev) => prev + 1);
       }
     },
+    onIncomingCall: (call) => {
+      incomingCallHandlerRef.current(call);
+    },
   });
+
+  const {
+    isMuted: isMicMuted,
+    isRequestingMic,
+    remoteStreams,
+    activeSpeakers,
+    toggleMic,
+    handleIncomingCall,
+  } = useVoiceChat({
+    inRoom,
+    peer: peerInstance,
+    myUserId,
+    myName,
+    users,
+    onSyncMicState: syncMicState,
+    onToast: pushToast,
+  });
+
+  useEffect(() => {
+    incomingCallHandlerRef.current = handleIncomingCall;
+  }, [handleIncomingCall]);
 
   boardStateRef.current = boardState;
 
@@ -150,13 +189,39 @@ export default function App() {
       if (selectedMediaId !== null) {
         setSelectedMediaId(null);
       }
-      if (activeTool === 'moveMedia') {
+      if (activeTool === 'moveMedia' && activePage.shapes.length === 0) {
         setActiveTool('pen');
       }
     } else if (!selectedMediaId || !items.some((m) => m.id === selectedMediaId)) {
       setSelectedMediaId(items[items.length - 1].id);
     }
-  }, [activePage.id, activePage.mediaItems, activeTool, selectedMediaId]);
+  }, [
+    activePage.id,
+    activePage.mediaItems,
+    activePage.shapes.length,
+    activeTool,
+    selectedMediaId,
+  ]);
+
+  // Clear shape selection when switching pages, switching tools, or if removed remotely
+  useEffect(() => {
+    setSelectedShapeId(null);
+  }, [activePage.id]);
+
+  useEffect(() => {
+    if (activeTool !== 'moveMedia' && selectedShapeId !== null) {
+      setSelectedShapeId(null);
+    }
+  }, [activeTool, selectedShapeId]);
+
+  useEffect(() => {
+    if (
+      selectedShapeId &&
+      !activePage.shapes.some((s) => s.id === selectedShapeId)
+    ) {
+      setSelectedShapeId(null);
+    }
+  }, [activePage.shapes, selectedShapeId]);
 
   const activeMediaIndex = (() => {
     const items = activePage.mediaItems;
@@ -167,6 +232,11 @@ export default function App() {
 
   const activeMedia =
     activeMediaIndex >= 0 ? activePage.mediaItems[activeMediaIndex] : null;
+
+  const selectedShape =
+    activeTool === 'moveMedia' && selectedShapeId
+      ? activePage.shapes.find((s) => s.id === selectedShapeId) || null
+      : null;
 
   const renderAndBroadcastPdfPage = useCallback(
     async (
@@ -239,6 +309,7 @@ export default function App() {
   const handleLeaveRoom = () => {
     pdfDocsRef.current.clear();
     setSelectedMediaId(null);
+    setSelectedShapeId(null);
     setUsersDrawerOpen(false);
     setChatDrawerOpen(false);
     setUnreadChatCount(0);
@@ -432,7 +503,7 @@ export default function App() {
     setSelectedMediaId(
       remaining.length > 0 ? remaining[remaining.length - 1].id : null
     );
-    if (remaining.length === 0 && activeTool === 'moveMedia') {
+    if (remaining.length === 0 && activePage.shapes.length === 0 && activeTool === 'moveMedia') {
       setActiveTool('pen');
     }
     pushToast('Removed selected media', 'neutral');
@@ -443,6 +514,37 @@ export default function App() {
     const nextIndex = (activeMediaIndex + 1) % activePage.mediaItems.length;
     setSelectedMediaId(activePage.mediaItems[nextIndex].id);
   };
+
+  const handleDeleteSelectedShape = useCallback(() => {
+    if (!selectedShapeId) return;
+    if (!activePage.shapes.some((s) => s.id === selectedShapeId)) {
+      setSelectedShapeId(null);
+      return;
+    }
+    removeShape(activePage.id, selectedShapeId, true);
+    setSelectedShapeId(null);
+    pushToast('Shape removed', 'neutral');
+  }, [activePage.id, activePage.shapes, pushToast, removeShape, selectedShapeId]);
+
+  useEffect(() => {
+    if (!inRoom || activeTool !== 'moveMedia' || !selectedShapeId) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      handleDeleteSelectedShape();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activeTool, handleDeleteSelectedShape, inRoom, selectedShapeId]);
 
   const handleUndo = () => {
     const undone = undoLastAction(activePage.id);
@@ -556,9 +658,12 @@ export default function App() {
         status={status}
         userCount={users.length}
         unreadChatCount={unreadChatCount}
+        isMicMuted={isMicMuted}
+        isRequestingMic={isRequestingMic}
         copied={copiedCode}
         onCopyCode={handleCopyCode}
         onShareRoom={handleShareRoom}
+        onToggleMic={toggleMic}
         onToggleChat={() => {
           setUsersDrawerOpen(false);
           setChatDrawerOpen((prev) => !prev);
@@ -609,9 +714,14 @@ export default function App() {
           eraserSize={eraserSize}
           myUserId={myUserId}
           selectedMediaId={selectedMediaId}
+          selectedShapeId={selectedShapeId}
           onSelectMedia={setSelectedMediaId}
+          onSelectShapeItem={setSelectedShapeId}
           onCommitStroke={commitStroke}
           onCommitShape={commitShape}
+          onRemoveShape={(boardId, shapeId) =>
+            removeShape(boardId, shapeId, true)
+          }
           onCommitText={commitText}
           onRemoveText={removeText}
           onTransformMedia={transformMedia}
@@ -619,8 +729,10 @@ export default function App() {
           onScaleChange={setScale}
         />
 
-        {toasts.length > 0 && (
+        {(activeSpeakers.length > 0 || toasts.length > 0) && (
           <div className="pointer-events-none absolute inset-x-3 top-2.5 z-20 flex flex-col items-center gap-1.5">
+            <ActiveSpeakerOverlay speakers={activeSpeakers} />
+
             {toasts.map((toast) => (
               <div
                 key={toast.id}
@@ -639,6 +751,8 @@ export default function App() {
             ))}
           </div>
         )}
+
+        <RemoteAudioPlayers streams={remoteStreams} />
       </main>
 
       {/* Zone 3: Bottom Control Area */}
@@ -651,8 +765,10 @@ export default function App() {
         shapeSize={shapeSize}
         eraserSize={eraserSize}
         mediaItems={activePage.mediaItems}
+        hasShapes={activePage.shapes.length > 0}
         activeMedia={activeMedia}
         activeMediaIndex={activeMediaIndex}
+        selectedShape={selectedShape}
         canControlPdfPages={canControlPdfPages}
         isRenderingPage={isRenderingPage}
         clearInkOnPageChange={clearInkOnPageChange}
@@ -677,6 +793,8 @@ export default function App() {
         onPrevPage={() => handleFlipPdfPage(-1)}
         onNextPage={() => handleFlipPdfPage(1)}
         onRemoveMedia={handleRemoveMedia}
+        onDeleteSelectedShape={handleDeleteSelectedShape}
+        onDeselectShape={() => setSelectedShapeId(null)}
       />
 
       {/* Slide-over Participants Drawer */}

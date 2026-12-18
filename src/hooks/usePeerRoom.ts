@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import Peer, { type DataConnection } from 'peerjs';
+import Peer, { type DataConnection, type MediaConnection } from 'peerjs';
 import {
   type BackgroundStyle,
   type BoardPage,
@@ -101,7 +101,9 @@ function updateBoardById(
   return changed ? { ...state, boards } : state;
 }
 
-type UndoEntry = { kind: 'stroke' | 'shape' | 'text'; id: string };
+type UndoEntry =
+  | { action: 'remove'; kind: 'stroke' | 'shape' | 'text'; id: string }
+  | { action: 'restore'; kind: 'shape'; item: ShapeObject };
 
 interface UsePeerRoomOptions {
   onPdfPageRequested?: (
@@ -112,6 +114,7 @@ interface UsePeerRoomOptions {
   ) => void;
   onRemoteLaserPoint?: (packet: LaserPointPacket) => void;
   onRemoteChatMessage?: (message: ChatMessage) => void;
+  onIncomingCall?: (call: MediaConnection) => void;
 }
 
 export function usePeerRoom(options: UsePeerRoomOptions = {}) {
@@ -119,6 +122,7 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
   const [isHost, setIsHost] = useState(false);
   const [roomCode, setRoomCode] = useState('');
   const [myUserId, setMyUserId] = useState('');
+  const [peerInstance, setPeerInstance] = useState<Peer | null>(null);
   const [users, setUsers] = useState<PeerUser[]>([]);
   const [boardState, setBoardState] = useState<BoardState>(() =>
     createInitialBoardState()
@@ -147,6 +151,7 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
   const pdfPageCallbackRef = useRef(options.onPdfPageRequested);
   const laserCallbackRef = useRef(options.onRemoteLaserPoint);
   const chatCallbackRef = useRef(options.onRemoteChatMessage);
+  const incomingCallCallbackRef = useRef(options.onIncomingCall);
 
   useEffect(() => {
     pdfPageCallbackRef.current = options.onPdfPageRequested;
@@ -159,6 +164,10 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
   useEffect(() => {
     chatCallbackRef.current = options.onRemoteChatMessage;
   }, [options.onRemoteChatMessage]);
+
+  useEffect(() => {
+    incomingCallCallbackRef.current = options.onIncomingCall;
+  }, [options.onIncomingCall]);
 
   const pushToast = useCallback(
     (message: string, tone: ToastItem['tone'] = 'neutral') => {
@@ -414,6 +423,7 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
           name: cleanName,
           color,
           isHost: false,
+          isMicMuted: msg.isMicMuted ?? true,
           joinedAt: Date.now(),
         };
 
@@ -440,6 +450,18 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
         pushToast(joinToast, 'success');
         broadcastFromHost(
           { type: 'USERS_UPDATE', users: updatedUsers, toast: joinToast },
+          senderId
+        );
+        return;
+      }
+
+      if (msg.type === 'MIC_STATE_SET') {
+        const updatedUsers = usersRef.current.map((u) =>
+          u.id === senderId ? { ...u, isMicMuted: msg.isMuted } : u
+        );
+        syncUsers(updatedUsers);
+        broadcastFromHost(
+          { type: 'MIC_STATE_SET', userId: senderId, isMuted: msg.isMuted },
           senderId
         );
         return;
@@ -533,6 +555,14 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
         return;
       }
 
+      if (msg.type === 'MIC_STATE_SET') {
+        const updatedUsers = usersRef.current.map((u) =>
+          u.id === msg.userId ? { ...u, isMicMuted: msg.isMuted } : u
+        );
+        syncUsers(updatedUsers);
+        return;
+      }
+
       if (msg.type === 'LASER_POINT') {
         laserCallbackRef.current?.(msg.payload);
         return;
@@ -595,6 +625,7 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
       }
       peerRef.current = null;
     }
+    setPeerInstance(null);
   }, []);
 
   const leaveRoom = useCallback(() => {
@@ -643,6 +674,11 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
         config: { iceServers: ICE_SERVERS },
       });
       peerRef.current = peer;
+      setPeerInstance(peer);
+
+      peer.on('call', (call) => {
+        incomingCallCallbackRef.current?.(call);
+      });
 
       peer.on('open', (id) => {
         myUserIdRef.current = id;
@@ -652,6 +688,7 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
           name: cleanName,
           color: USER_BADGE_COLORS[0],
           isHost: true,
+          isMicMuted: true,
           joinedAt: Date.now(),
         };
         syncUsers([hostUser]);
@@ -750,6 +787,11 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
         config: { iceServers: ICE_SERVERS },
       });
       peerRef.current = peer;
+      setPeerInstance(peer);
+
+      peer.on('call', (call) => {
+        incomingCallCallbackRef.current?.(call);
+      });
 
       const connectToHost = () => {
         if (intentionallyLeavingRef.current || !peerRef.current) return;
@@ -774,6 +816,7 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
           conn.send({
             type: 'HELLO',
             userName: cleanName,
+            isMicMuted: true,
           } satisfies SyncMessage);
         });
 
@@ -908,7 +951,11 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
     (boardId: string, stroke: StrokeObject, recordUndo = false) => {
       const msg: SyncMessage = { type: 'STROKE_UPSERT', boardId, stroke };
       if (recordUndo) {
-        pushUndoEntry(boardId, { kind: 'stroke', id: stroke.id });
+        pushUndoEntry(boardId, {
+          action: 'remove',
+          kind: 'stroke',
+          id: stroke.id,
+        });
         dispatchAction(msg);
         return;
       }
@@ -929,9 +976,31 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
   const commitShape = useCallback(
     (boardId: string, shape: ShapeObject, recordUndo = false) => {
       if (recordUndo) {
-        pushUndoEntry(boardId, { kind: 'shape', id: shape.id });
+        pushUndoEntry(boardId, {
+          action: 'remove',
+          kind: 'shape',
+          id: shape.id,
+        });
       }
       dispatchAction({ type: 'SHAPE_UPSERT', boardId, shape });
+    },
+    [dispatchAction]
+  );
+
+  const removeShape = useCallback(
+    (boardId: string, shapeId: string, recordUndo = true) => {
+      if (recordUndo) {
+        const page = boardRef.current.boards.find((b) => b.id === boardId);
+        const existing = page?.shapes.find((s) => s.id === shapeId);
+        if (existing) {
+          pushUndoEntry(boardId, {
+            action: 'restore',
+            kind: 'shape',
+            item: existing,
+          });
+        }
+      }
+      dispatchAction({ type: 'SHAPE_REMOVE', boardId, shapeId });
     },
     [dispatchAction]
   );
@@ -939,7 +1008,11 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
   const commitText = useCallback(
     (boardId: string, textObj: TextObject, recordUndo = false) => {
       if (recordUndo) {
-        pushUndoEntry(boardId, { kind: 'text', id: textObj.id });
+        pushUndoEntry(boardId, {
+          action: 'remove',
+          kind: 'text',
+          id: textObj.id,
+        });
       }
       dispatchAction({ type: 'TEXT_UPSERT', boardId, textObj });
     },
@@ -962,6 +1035,22 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
       while (stack.length > 0) {
         const last = stack.pop();
         if (!last) break;
+
+        if (last.action === 'restore') {
+          if (
+            last.kind === 'shape' &&
+            !page.shapes.some((s) => s.id === last.item.id)
+          ) {
+            dispatchAction({
+              type: 'SHAPE_UPSERT',
+              boardId,
+              shape: last.item,
+            });
+            return true;
+          }
+          continue;
+        }
+
         if (last.kind === 'stroke') {
           if (page.strokes.some((s) => s.id === last.id)) {
             dispatchAction({
@@ -1147,6 +1236,28 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
     [dispatchAction]
   );
 
+  const syncMicState = useCallback(
+    (isMuted: boolean) => {
+      const uidLocal = myUserIdRef.current;
+      if (!uidLocal) return;
+      const updatedUsers = usersRef.current.map((u) =>
+        u.id === uidLocal ? { ...u, isMicMuted: isMuted } : u
+      );
+      syncUsers(updatedUsers);
+      const msg: SyncMessage = {
+        type: 'MIC_STATE_SET',
+        userId: uidLocal,
+        isMuted,
+      };
+      if (isHostRef.current) {
+        broadcastFromHost(msg);
+      } else {
+        sendToHost(msg);
+      }
+    },
+    [broadcastFromHost, sendToHost, syncUsers]
+  );
+
   useEffect(() => {
     return () => {
       intentionallyLeavingRef.current = true;
@@ -1159,6 +1270,8 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
     isHost,
     roomCode,
     myUserId,
+    myName: myNameRef.current,
+    peerInstance,
     users,
     boardState,
     chatMessages,
@@ -1170,8 +1283,10 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
     createRoom,
     joinRoom,
     leaveRoom,
+    syncMicState,
     commitStroke,
     commitShape,
+    removeShape,
     commitText,
     removeText,
     undoLastAction,

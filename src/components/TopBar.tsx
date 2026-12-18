@@ -7,6 +7,8 @@ import {
   FolderOpen,
   LogOut,
   MessageSquare,
+  Mic,
+  MicOff,
   MoreVertical,
   Share2,
   Trash2,
@@ -19,9 +21,12 @@ interface TopBarProps {
   status: ConnectionStatus;
   userCount: number;
   unreadChatCount: number;
+  isMicMuted: boolean;
+  isRequestingMic: boolean;
   copied: boolean;
   onCopyCode: () => void;
   onShareRoom: () => void;
+  onToggleMic: () => void;
   onToggleChat: () => void;
   onToggleUsers: () => void;
   onExportPng: () => void;
@@ -36,9 +41,12 @@ export function TopBar({
   status,
   userCount,
   unreadChatCount,
+  isMicMuted,
+  isRequestingMic,
   copied,
   onCopyCode,
   onShareRoom,
+  onToggleMic,
   onToggleChat,
   onToggleUsers,
   onExportPng,
@@ -142,8 +150,34 @@ export function TopBar({
           </button>
         </div>
 
-        {/* Right: Chat Button + Users Count + More Menu */}
+        {/* Right: Mic Toggle + Chat Button + Users Count + More Menu */}
         <div className="relative flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            disabled={isRequestingMic}
+            onClick={onToggleMic}
+            aria-label={isMicMuted ? 'Unmute microphone' : 'Mute microphone'}
+            aria-pressed={!isMicMuted}
+            title={isMicMuted ? 'Unmute mic (Voice Chat)' : 'Mute mic'}
+            className={`relative flex h-10 w-10 min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border transition-colors active:scale-[0.98] disabled:opacity-60 shrink-0 ${
+              isMicMuted
+                ? 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                : 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+            }`}
+          >
+            {isMicMuted ? (
+              <MicOff className="h-4 w-4" />
+            ) : (
+              <>
+                <Mic className="h-4 w-4" />
+                <span
+                  className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-emerald-500"
+                  aria-hidden="true"
+                />
+              </>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={onToggleChat}

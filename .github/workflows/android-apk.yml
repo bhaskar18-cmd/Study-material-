@@ -19,7 +19,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'npm'
 
       - name: Set up Java 21
         uses: actions/setup-java@v4
@@ -40,7 +39,7 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Ensure INTERNET permission in AndroidManifest.xml
+      - name: Ensure Android network and voice chat permissions in AndroidManifest.xml
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if [ -f "$MANIFEST" ]; then
@@ -49,6 +48,12 @@ jobs:
             fi
             if ! grep -q "android.permission.ACCESS_NETWORK_STATE" "$MANIFEST"; then
               sed -i 's|<application|<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <application|' "$MANIFEST"
+            fi
+            if ! grep -q "android.permission.RECORD_AUDIO" "$MANIFEST"; then
+              sed -i 's|<application|<uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <application|' "$MANIFEST"
+            fi
+            if ! grep -q "android.permission.MODIFY_AUDIO_SETTINGS" "$MANIFEST"; then
+              sed -i 's|<application|<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <application|' "$MANIFEST"
             fi
           fi
 

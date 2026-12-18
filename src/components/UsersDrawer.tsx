@@ -1,4 +1,4 @@
-import { Crown, Users, X } from 'lucide-react';
+import { Crown, Mic, MicOff, Users, X } from 'lucide-react';
 import type { PeerUser } from '../types/whiteboard';
 
 interface UsersDrawerProps {
@@ -78,12 +78,30 @@ export function UsersDrawer({
                   )}
                 </div>
 
-                {user.isHost && (
-                  <span className="flex shrink-0 items-center gap-1 rounded-lg bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-700">
-                    <Crown className="h-3.5 w-3.5" />
-                    <span>Host</span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span
+                    className={`flex h-6 w-6 items-center justify-center rounded-lg ${
+                      user.isMicMuted === false
+                        ? 'bg-emerald-50 text-emerald-600'
+                        : 'text-slate-400'
+                    }`}
+                    title={user.isMicMuted === false ? 'Mic live' : 'Muted'}
+                    aria-label={user.isMicMuted === false ? 'Mic live' : 'Muted'}
+                  >
+                    {user.isMicMuted === false ? (
+                      <Mic className="h-3.5 w-3.5" />
+                    ) : (
+                      <MicOff className="h-3.5 w-3.5" />
+                    )}
                   </span>
-                )}
+
+                  {user.isHost && (
+                    <span className="flex shrink-0 items-center gap-1 rounded-lg bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-700">
+                      <Crown className="h-3.5 w-3.5" />
+                      <span>Host</span>
+                    </span>
+                  )}
+                </div>
               </li>
             );
           })}

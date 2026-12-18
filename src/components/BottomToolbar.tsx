@@ -13,14 +13,17 @@ import {
   Shapes,
   Sparkles,
   Square,
+  Trash2,
   Type,
   Undo2,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import {
   INK_COLORS,
   type MediaObject,
+  type ShapeObject,
   type ShapeType,
   type ToolType,
 } from '../types/whiteboard';
@@ -35,8 +38,10 @@ interface BottomToolbarProps {
   shapeSize: number;
   eraserSize: number;
   mediaItems: MediaObject[];
+  hasShapes: boolean;
   activeMedia: MediaObject | null;
   activeMediaIndex: number;
+  selectedShape: ShapeObject | null;
   canControlPdfPages: boolean;
   isRenderingPage: boolean;
   clearInkOnPageChange: boolean;
@@ -58,6 +63,8 @@ interface BottomToolbarProps {
   onPrevPage: () => void;
   onNextPage: () => void;
   onRemoveMedia: () => void;
+  onDeleteSelectedShape: () => void;
+  onDeselectShape: () => void;
 }
 
 function isShapeTool(tool: ToolType): tool is ShapeType {
@@ -80,6 +87,13 @@ const SHAPE_OPTIONS: Array<{
   { id: 'ellipse', label: 'Circle', icon: <Circle className="h-4 w-4" /> },
 ];
 
+const SHAPE_LABELS: Record<ShapeType, string> = {
+  line: 'Line',
+  arrow: 'Arrow',
+  rect: 'Rectangle',
+  ellipse: 'Circle',
+};
+
 export function BottomToolbar({
   activeTool,
   lastShape,
@@ -89,8 +103,10 @@ export function BottomToolbar({
   shapeSize,
   eraserSize,
   mediaItems,
+  hasShapes,
   activeMedia,
   activeMediaIndex,
+  selectedShape,
   canControlPdfPages,
   isRenderingPage,
   clearInkOnPageChange,
@@ -112,6 +128,8 @@ export function BottomToolbar({
   onPrevPage,
   onNextPage,
   onRemoveMedia,
+  onDeleteSelectedShape,
+  onDeselectShape,
 }: BottomToolbarProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -188,7 +206,7 @@ export function BottomToolbar({
       label: 'Move',
       icon: <Move className="h-4 w-4" />,
       isActive: activeTool === 'moveMedia',
-      disabled: !hasMedia,
+      disabled: !hasMedia && !hasShapes,
       onClick: () => onSelectTool('moveMedia'),
     },
   ];
@@ -248,6 +266,47 @@ export function BottomToolbar({
           onNextPage={onNextPage}
           onRemoveMedia={onRemoveMedia}
         />
+      )}
+
+      {/* Contextual Sub-Bar 1b (In-Flow): Selected Shape Delete Controls */}
+      {activeTool === 'moveMedia' && selectedShape && (
+        <div className="border-b border-slate-100 bg-blue-50/70 px-2.5 py-1.5 sm:px-4">
+          <div className="mx-auto flex max-w-5xl items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <span
+                className="h-3.5 w-3.5 shrink-0 rounded-full border border-slate-300"
+                style={{ backgroundColor: selectedShape.color }}
+                aria-hidden="true"
+              />
+              <span className="truncate text-xs font-semibold text-slate-800">
+                Selected {SHAPE_LABELS[selectedShape.type]}
+              </span>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={onDeleteSelectedShape}
+                aria-label={`Delete selected ${SHAPE_LABELS[selectedShape.type].toLowerCase()}`}
+                title="Delete selected shape (Delete / Backspace)"
+                className="flex h-10 min-h-[40px] items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3 text-xs font-semibold text-red-700 transition-colors hover:bg-red-100 active:scale-95"
+              >
+                <Trash2 className="h-4 w-4" />
+                <span>Delete</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onDeselectShape}
+                aria-label="Deselect shape"
+                title="Deselect shape"
+                className="flex h-10 w-10 min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-100 active:scale-95"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Contextual Sub-Bar 2 (In-Flow): Pen / Highlighter / Shape / Eraser */}
@@ -451,7 +510,7 @@ export function BottomToolbar({
                 onClick={tool.onClick}
                 title={
                   tool.disabled
-                    ? 'Upload an image or PDF first to move it'
+                    ? 'Add an image, PDF, or shape first to select or move it'
                     : tool.label
                 }
                 className={`flex h-11 min-h-[40px] min-w-[46px] flex-col items-center justify-center rounded-xl px-2 text-[10px] font-medium transition-colors whitespace-nowrap shrink-0 sm:h-10 sm:flex-row sm:gap-1.5 sm:px-2.5 sm:text-xs ${

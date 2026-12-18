@@ -43,7 +43,9 @@ interface WhiteboardCanvasProps {
   eraserSize: number;
   myUserId: string;
   selectedMediaId: string | null;
+  selectedShapeId: string | null;
   onSelectMedia: (mediaId: string | null) => void;
+  onSelectShapeItem: (shapeId: string | null) => void;
   onCommitStroke: (
     boardId: string,
     stroke: StrokeObject,
@@ -54,6 +56,7 @@ interface WhiteboardCanvasProps {
     shape: ShapeObject,
     recordUndo: boolean
   ) => void;
+  onRemoveShape: (boardId: string, shapeId: string) => void;
   onCommitText: (
     boardId: string,
     textObj: TextObject,
@@ -114,6 +117,129 @@ function isShapeTool(tool: ToolType): tool is ShapeType {
 
 function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
+}
+
+function distPointToSegment(p: Point, a: Point, b: Point): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return Math.hypot(p.x - a.x, p.y - a.y);
+  const t = clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq, 0, 1);
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
+function getShapeBounds(shape: ShapeObject): {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+} {
+  let minX = Math.min(shape.x1, shape.x2);
+  let maxX = Math.max(shape.x1, shape.x2);
+  let minY = Math.min(shape.y1, shape.y2);
+  let maxY = Math.max(shape.y1, shape.y2);
+
+  if (shape.type === 'arrow') {
+    const angle = Math.atan2(shape.y2 - shape.y1, shape.x2 - shape.x1);
+    const headLen = Math.max(12, shape.strokeWidth * 3.6);
+    const spread = Math.PI / 6;
+    const w1x = shape.x2 - headLen * Math.cos(angle - spread);
+    const w1y = shape.y2 - headLen * Math.sin(angle - spread);
+    const w2x = shape.x2 - headLen * Math.cos(angle + spread);
+    const w2y = shape.y2 - headLen * Math.sin(angle + spread);
+    minX = Math.min(minX, w1x, w2x);
+    maxX = Math.max(maxX, w1x, w2x);
+    minY = Math.min(minY, w1y, w2y);
+    maxY = Math.max(maxY, w1y, w2y);
+  }
+
+  return { minX, minY, maxX, maxY };
+}
+
+function hitTestShape(
+  pt: Point,
+  shape: ShapeObject,
+  scale: number,
+  allowInterior: boolean,
+  extraRadius = 0
+): boolean {
+  const baseTolerance = Math.max(shape.strokeWidth / 2, 14 / scale);
+  const tolerance = baseTolerance + extraRadius;
+  const { type, x1, y1, x2, y2, strokeWidth } = shape;
+
+  if (type === 'line') {
+    return distPointToSegment(pt, { x: x1, y: y1 }, { x: x2, y: y2 }) <= tolerance;
+  }
+
+  if (type === 'arrow') {
+    if (distPointToSegment(pt, { x: x1, y: y1 }, { x: x2, y: y2 }) <= tolerance) {
+      return true;
+    }
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    const headLen = Math.max(12, strokeWidth * 3.6);
+    const spread = Math.PI / 6;
+    const tip = { x: x2, y: y2 };
+    const wing1 = {
+      x: x2 - headLen * Math.cos(angle - spread),
+      y: y2 - headLen * Math.sin(angle - spread),
+    };
+    const wing2 = {
+      x: x2 - headLen * Math.cos(angle + spread),
+      y: y2 - headLen * Math.sin(angle + spread),
+    };
+    return (
+      distPointToSegment(pt, tip, wing1) <= tolerance ||
+      distPointToSegment(pt, tip, wing2) <= tolerance
+    );
+  }
+
+  if (type === 'rect') {
+    const minX = Math.min(x1, x2);
+    const maxX = Math.max(x1, x2);
+    const minY = Math.min(y1, y2);
+    const maxY = Math.max(y1, y2);
+
+    if (
+      allowInterior &&
+      pt.x >= minX - tolerance &&
+      pt.x <= maxX + tolerance &&
+      pt.y >= minY - tolerance &&
+      pt.y <= maxY + tolerance
+    ) {
+      return true;
+    }
+
+    const dTop = distPointToSegment(pt, { x: minX, y: minY }, { x: maxX, y: minY });
+    const dBottom = distPointToSegment(pt, { x: minX, y: maxY }, { x: maxX, y: maxY });
+    const dLeft = distPointToSegment(pt, { x: minX, y: minY }, { x: minX, y: maxY });
+    const dRight = distPointToSegment(pt, { x: maxX, y: minY }, { x: maxX, y: maxY });
+    return Math.min(dTop, dBottom, dLeft, dRight) <= tolerance;
+  }
+
+  if (type === 'ellipse') {
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2;
+    const rx = Math.max(1, Math.abs(x2 - x1) / 2);
+    const ry = Math.max(1, Math.abs(y2 - y1) / 2);
+    const u = (pt.x - cx) / rx;
+    const v = (pt.y - cy) / ry;
+    const normSq = u * u + v * v;
+
+    if (allowInterior && normSq <= 1) {
+      return true;
+    }
+
+    if (normSq < 0.0025) {
+      return Math.min(rx, ry) <= tolerance;
+    }
+
+    const gradMag = 2 * Math.hypot(u / rx, v / ry);
+    if (gradMag === 0) return false;
+    const borderDist = Math.abs(normSq - 1) / gradMag;
+    return borderDist <= tolerance;
+  }
+
+  return false;
 }
 
 function drawBackground(
@@ -380,9 +506,12 @@ export const WhiteboardCanvas = forwardRef<
     eraserSize,
     myUserId,
     selectedMediaId,
+    selectedShapeId,
     onSelectMedia,
+    onSelectShapeItem,
     onCommitStroke,
     onCommitShape,
+    onRemoveShape,
     onCommitText,
     onRemoveText,
     onTransformMedia,
@@ -404,7 +533,10 @@ export const WhiteboardCanvas = forwardRef<
   const shapeSizeRef = useRef<number>(shapeSize);
   const eraserSizeRef = useRef<number>(eraserSize);
   const selectedMediaIdRef = useRef<string | null>(selectedMediaId);
+  const selectedShapeIdRef = useRef<string | null>(selectedShapeId);
   const onSelectMediaRef = useRef(onSelectMedia);
+  const onSelectShapeItemRef = useRef(onSelectShapeItem);
+  const onRemoveShapeRef = useRef(onRemoveShape);
   const onLaserPointRef = useRef(onLaserPoint);
   const onScaleChangeRef = useRef(onScaleChange);
 
@@ -416,7 +548,10 @@ export const WhiteboardCanvas = forwardRef<
   shapeSizeRef.current = shapeSize;
   eraserSizeRef.current = eraserSize;
   selectedMediaIdRef.current = selectedMediaId;
+  selectedShapeIdRef.current = selectedShapeId;
   onSelectMediaRef.current = onSelectMedia;
+  onSelectShapeItemRef.current = onSelectShapeItem;
+  onRemoveShapeRef.current = onRemoveShape;
   onLaserPointRef.current = onLaserPoint;
   onScaleChangeRef.current = onScaleChange;
 
@@ -439,6 +574,9 @@ export const WhiteboardCanvas = forwardRef<
   const drawingStrokeRef = useRef<StrokeObject | null>(null);
   const drawingShapeRef = useRef<ShapeObject | null>(null);
   const eraserPointerWorldRef = useRef<Point | null>(null);
+  const erasedShapeIdsRef = useRef<Set<string>>(new Set());
+  const eraserStartWorldRef = useRef<Point | null>(null);
+  const eraserGestureMovedRef = useRef(0);
   const lastStrokeEmitRef = useRef(0);
   const strokeStartedAtRef = useRef(0);
 
@@ -473,6 +611,15 @@ export const WhiteboardCanvas = forwardRef<
     height: number;
   } | null>(null);
   const lastMediaEmitRef = useRef(0);
+
+  const shapeDragRef = useRef<{
+    shape: ShapeObject;
+    startWorldX: number;
+    startWorldY: number;
+    moved: boolean;
+  } | null>(null);
+  const localShapePreviewRef = useRef<ShapeObject | null>(null);
+  const lastShapeMoveEmitRef = useRef(0);
 
   const committedRafRef = useRef<number | null>(null);
   const previewRafRef = useRef<number | null>(null);
@@ -593,13 +740,21 @@ export const WhiteboardCanvas = forwardRef<
     ctx.translate(cam.offsetX, cam.offsetY);
     ctx.scale(cam.scale, cam.scale);
 
-    for (const shape of page.shapes) {
-      drawShape(ctx, shape);
+    for (const rawShape of page.shapes) {
+      const effectiveShape =
+        localShapePreviewRef.current?.id === rawShape.id
+          ? localShapePreviewRef.current
+          : rawShape;
+      drawShape(ctx, effectiveShape);
     }
 
     drawTextObjects(ctx, page.textItems, tool === 'text');
 
-    if (tool === 'moveMedia' && page.mediaItems.length > 0) {
+    if (
+      tool === 'moveMedia' &&
+      !selectedShapeIdRef.current &&
+      page.mediaItems.length > 0
+    ) {
       const targetRaw =
         page.mediaItems.find((m) => m.id === selectedMediaIdRef.current) ||
         page.mediaItems[page.mediaItems.length - 1];
@@ -689,6 +844,63 @@ export const WhiteboardCanvas = forwardRef<
       ctx.strokeStyle = 'rgba(15, 23, 42, 0.6)';
       ctx.lineWidth = 1.5 / cam.scale;
       ctx.stroke();
+    }
+
+    // Selected Shape Dashed Highlight Box on Layer 2
+    if (activeToolRef.current === 'moveMedia' && selectedShapeIdRef.current) {
+      const targetRaw = activePageRef.current.shapes.find(
+        (s) => s.id === selectedShapeIdRef.current
+      );
+      if (targetRaw) {
+        const selectedShape =
+          localShapePreviewRef.current?.id === targetRaw.id
+            ? localShapePreviewRef.current
+            : targetRaw;
+        const bounds = getShapeBounds(selectedShape);
+        const pad = selectedShape.strokeWidth / 2 + 8 / cam.scale;
+        const bx = bounds.minX - pad;
+        const by = bounds.minY - pad;
+        const bw = bounds.maxX - bounds.minX + pad * 2;
+        const bh = bounds.maxY - bounds.minY + pad * 2;
+
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.translate(cam.offsetX, cam.offsetY);
+        ctx.scale(cam.scale, cam.scale);
+
+        ctx.fillStyle = 'rgba(37, 99, 235, 0.06)';
+        ctx.fillRect(bx, by, bw, bh);
+
+        ctx.strokeStyle = '#2563EB';
+        ctx.lineWidth = 2 / cam.scale;
+        ctx.setLineDash([7 / cam.scale, 5 / cam.scale]);
+        ctx.strokeRect(bx, by, bw, bh);
+        ctx.setLineDash([]);
+
+        const dotSize = 9 / cam.scale;
+        const corners: Point[] = [
+          { x: bx, y: by },
+          { x: bx + bw, y: by },
+          { x: bx, y: by + bh },
+          { x: bx + bw, y: by + bh },
+        ];
+        ctx.fillStyle = '#FFFFFF';
+        ctx.strokeStyle = '#2563EB';
+        ctx.lineWidth = 2 / cam.scale;
+        for (const c of corners) {
+          ctx.beginPath();
+          ctx.roundRect(
+            c.x - dotSize / 2,
+            c.y - dotSize / 2,
+            dotSize,
+            dotSize,
+            2.5 / cam.scale
+          );
+          ctx.fill();
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
     }
 
     // Fading Laser Pointer Trails (auto-expired after LASER_TTL_MS)
@@ -834,7 +1046,7 @@ export const WhiteboardCanvas = forwardRef<
     setTextDraft(null);
   }, [activePage.id]);
 
-  // Redraw Layer 1 when committed page state, selection, or tool changes
+  // Redraw Layer 1 & Layer 2 when committed page state, selection, or tool changes
   useEffect(() => {
     requestCommittedRender();
     requestPreviewRender();
@@ -842,6 +1054,7 @@ export const WhiteboardCanvas = forwardRef<
     activePage,
     activeTool,
     selectedMediaId,
+    selectedShapeId,
     requestCommittedRender,
     requestPreviewRender,
   ]);
@@ -1237,6 +1450,54 @@ export const WhiteboardCanvas = forwardRef<
     }
   };
 
+  const eraseShapesAlongSegment = (fromPt: Point, toPt: Point) => {
+    const shapes = activePageRef.current.shapes;
+    if (shapes.length === 0) return;
+
+    const scale = cameraRef.current.scale;
+    const eraserRadius = eraserSizeRef.current / 2;
+    const dist = Math.hypot(toPt.x - fromPt.x, toPt.y - fromPt.y);
+    const stepSize = Math.max(3 / scale, eraserRadius * 0.5);
+    const steps = Math.min(24, Math.max(1, Math.ceil(dist / stepSize)));
+
+    const removedIds: string[] = [];
+
+    for (let sIdx = 0; sIdx <= steps; sIdx++) {
+      const t = steps === 0 ? 1 : sIdx / steps;
+      const samplePt: Point = {
+        x: fromPt.x + (toPt.x - fromPt.x) * t,
+        y: fromPt.y + (toPt.y - fromPt.y) * t,
+      };
+
+      for (let i = shapes.length - 1; i >= 0; i--) {
+        const shape = shapes[i];
+        if (erasedShapeIdsRef.current.has(shape.id)) continue;
+        if (hitTestShape(samplePt, shape, scale, false, eraserRadius)) {
+          erasedShapeIdsRef.current.add(shape.id);
+          removedIds.push(shape.id);
+        }
+      }
+    }
+
+    if (removedIds.length > 0) {
+      const removedSet = new Set(removedIds);
+      activePageRef.current = {
+        ...activePageRef.current,
+        shapes: activePageRef.current.shapes.filter((s) => !removedSet.has(s.id)),
+      };
+      if (
+        selectedShapeIdRef.current &&
+        removedSet.has(selectedShapeIdRef.current)
+      ) {
+        onSelectShapeItemRef.current(null);
+      }
+      requestCommittedRender();
+      for (const shapeId of removedIds) {
+        onRemoveShapeRef.current(activePageRef.current.id, shapeId);
+      }
+    }
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.preventDefault();
 
@@ -1258,6 +1519,8 @@ export const WhiteboardCanvas = forwardRef<
         drawingStrokeRef.current = null;
         drawingShapeRef.current = null;
         eraserPointerWorldRef.current = null;
+        erasedShapeIdsRef.current.clear();
+        eraserStartWorldRef.current = null;
         if (wasEraser) {
           requestCommittedRender();
         }
@@ -1266,6 +1529,8 @@ export const WhiteboardCanvas = forwardRef<
       activeLaserTrailIdRef.current = null;
       panStartRef.current = null;
       mediaDragRef.current = null;
+      shapeDragRef.current = null;
+      localShapePreviewRef.current = null;
 
       const pts = Array.from(activePointersRef.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
@@ -1341,7 +1606,11 @@ export const WhiteboardCanvas = forwardRef<
 
     if (tool === 'moveMedia') {
       const items = activePageRef.current.mediaItems;
-      if (items.length > 0) {
+      const shapes = activePageRef.current.shapes;
+      const camScale = cameraRef.current.scale;
+
+      // 1. Corner handles on currently selected media item (when no shape is focused)
+      if (!selectedShapeIdRef.current && items.length > 0) {
         const currentSelected =
           items.find((m) => m.id === selectedMediaIdRef.current) ||
           items[items.length - 1];
@@ -1365,31 +1634,72 @@ export const WhiteboardCanvas = forwardRef<
             return;
           }
         }
+      }
 
-        for (let i = items.length - 1; i >= 0; i--) {
-          const item = items[i];
-          const inside =
-            worldPt.x >= item.x &&
-            worldPt.x <= item.x + item.width &&
-            worldPt.y >= item.y &&
-            worldPt.y <= item.y + item.height;
-
-          if (inside) {
-            onSelectMediaRef.current(item.id);
-            mediaDragRef.current = {
-              mode: 'move',
-              mediaId: item.id,
-              startWorldX: worldPt.x,
-              startWorldY: worldPt.y,
-              origX: item.x,
-              origY: item.y,
-              origW: item.width,
-              origH: item.height,
-              aspect: item.width / Math.max(1, item.height),
-            };
-            return;
-          }
+      // 2. Shape border / stroke hit-test (shapes sit above media)
+      for (let i = shapes.length - 1; i >= 0; i--) {
+        const shape = shapes[i];
+        if (hitTestShape(worldPt, shape, camScale, false)) {
+          onSelectShapeItemRef.current(shape.id);
+          shapeDragRef.current = {
+            shape,
+            startWorldX: worldPt.x,
+            startWorldY: worldPt.y,
+            moved: false,
+          };
+          requestCommittedRender();
+          requestPreviewRender();
+          return;
         }
+      }
+
+      // 3. Media items hit-test
+      for (let i = items.length - 1; i >= 0; i--) {
+        const item = items[i];
+        const inside =
+          worldPt.x >= item.x &&
+          worldPt.x <= item.x + item.width &&
+          worldPt.y >= item.y &&
+          worldPt.y <= item.y + item.height;
+
+        if (inside) {
+          onSelectShapeItemRef.current(null);
+          onSelectMediaRef.current(item.id);
+          mediaDragRef.current = {
+            mode: 'move',
+            mediaId: item.id,
+            startWorldX: worldPt.x,
+            startWorldY: worldPt.y,
+            origX: item.x,
+            origY: item.y,
+            origW: item.width,
+            origH: item.height,
+            aspect: item.width / Math.max(1, item.height),
+          };
+          return;
+        }
+      }
+
+      // 4. Shape interior hit-test (for empty rectangles / circles on open canvas)
+      for (let i = shapes.length - 1; i >= 0; i--) {
+        const shape = shapes[i];
+        if (hitTestShape(worldPt, shape, camScale, true)) {
+          onSelectShapeItemRef.current(shape.id);
+          shapeDragRef.current = {
+            shape,
+            startWorldX: worldPt.x,
+            startWorldY: worldPt.y,
+            moved: false,
+          };
+          requestCommittedRender();
+          requestPreviewRender();
+          return;
+        }
+      }
+
+      // 5. Empty space: clear shape selection and pan camera
+      if (selectedShapeIdRef.current) {
+        onSelectShapeItemRef.current(null);
       }
       panStartRef.current = {
         pointerX: pt.x,
@@ -1441,7 +1751,11 @@ export const WhiteboardCanvas = forwardRef<
     lastStrokeEmitRef.current = Date.now();
 
     if (isEraser) {
+      erasedShapeIdsRef.current.clear();
+      eraserStartWorldRef.current = worldPt;
+      eraserGestureMovedRef.current = 0;
       eraserPointerWorldRef.current = worldPt;
+      eraseShapesAlongSegment(worldPt, worldPt);
       requestCommittedRender();
     }
     requestPreviewRender();
@@ -1567,6 +1881,36 @@ export const WhiteboardCanvas = forwardRef<
       return;
     }
 
+    if (shapeDragRef.current) {
+      const drag = shapeDragRef.current;
+      const dx = worldPt.x - drag.startWorldX;
+      const dy = worldPt.y - drag.startWorldY;
+
+      if (!drag.moved && Math.hypot(dx, dy) * cameraRef.current.scale >= 3) {
+        drag.moved = true;
+      }
+
+      if (drag.moved) {
+        const movedShape: ShapeObject = {
+          ...drag.shape,
+          x1: drag.shape.x1 + dx,
+          y1: drag.shape.y1 + dy,
+          x2: drag.shape.x2 + dx,
+          y2: drag.shape.y2 + dy,
+        };
+        localShapePreviewRef.current = movedShape;
+        requestCommittedRender();
+        requestPreviewRender();
+
+        const now = Date.now();
+        if (now - lastShapeMoveEmitRef.current > 45) {
+          lastShapeMoveEmitRef.current = now;
+          onCommitShape(activePageRef.current.id, movedShape, false);
+        }
+      }
+      return;
+    }
+
     if (drawingShapeRef.current) {
       drawingShapeRef.current = {
         ...drawingShapeRef.current,
@@ -1585,7 +1929,18 @@ export const WhiteboardCanvas = forwardRef<
         pts.push(worldPt);
 
         if (drawingStrokeRef.current.isEraser) {
+          if (eraserStartWorldRef.current) {
+            const totalDisp = Math.hypot(
+              worldPt.x - eraserStartWorldRef.current.x,
+              worldPt.y - eraserStartWorldRef.current.y
+            );
+            eraserGestureMovedRef.current = Math.max(
+              eraserGestureMovedRef.current,
+              totalDisp
+            );
+          }
           eraserPointerWorldRef.current = worldPt;
+          eraseShapesAlongSegment(last, worldPt);
           requestCommittedRender();
           requestPreviewRender();
         } else {
@@ -1622,6 +1977,24 @@ export const WhiteboardCanvas = forwardRef<
 
     if (activeLaserTrailIdRef.current && activePointersRef.current.size === 0) {
       activeLaserTrailIdRef.current = null;
+    }
+
+    if (shapeDragRef.current) {
+      const drag = shapeDragRef.current;
+      const preview = localShapePreviewRef.current;
+      shapeDragRef.current = null;
+      localShapePreviewRef.current = null;
+      if (drag.moved && preview) {
+        activePageRef.current = {
+          ...activePageRef.current,
+          shapes: activePageRef.current.shapes.map((s) =>
+            s.id === preview.id ? preview : s
+          ),
+        };
+        renderCommittedNow();
+        renderPreviewNow();
+        onCommitShape(activePageRef.current.id, preview, false);
+      }
     }
 
     if (mediaDragRef.current) {
@@ -1668,6 +2041,24 @@ export const WhiteboardCanvas = forwardRef<
       drawingStrokeRef.current = null;
       if (e.pointerType !== 'mouse') {
         eraserPointerWorldRef.current = null;
+      }
+
+      const deletedShapesCount = erasedShapeIdsRef.current.size;
+      const movedDist = eraserGestureMovedRef.current;
+      erasedShapeIdsRef.current.clear();
+      eraserStartWorldRef.current = null;
+      eraserGestureMovedRef.current = 0;
+
+      // If this was a single tap with the Eraser solely to delete a shape,
+      // omit committing a tiny eraser dot so Undo restores the shape in 1 click.
+      if (
+        finished.isEraser &&
+        deletedShapesCount > 0 &&
+        movedDist < 6 / cameraRef.current.scale
+      ) {
+        renderCommittedNow();
+        renderPreviewNow();
+        return;
       }
 
       activePageRef.current = {
