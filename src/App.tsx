@@ -48,13 +48,23 @@ import {
 const NAME_STORAGE_KEY = 'studyboard_display_name';
 
 export default function App() {
-  const [savedName] = useState(() => {
+  const [savedName, setSavedName] = useState(() => {
     try {
       return localStorage.getItem(NAME_STORAGE_KEY) || '';
     } catch {
       return '';
     }
   });
+
+  const persistDisplayName = useCallback((name: string) => {
+    const trimmed = name.trim();
+    setSavedName(trimmed);
+    try {
+      localStorage.setItem(NAME_STORAGE_KEY, trimmed);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const [initialRoomCode] = useState(() => {
     try {
@@ -457,43 +467,34 @@ export default function App() {
   }, [renderAndBroadcastPdfPage]);
 
   const handleCreateRoom = (name: string) => {
-    try {
-      localStorage.setItem(NAME_STORAGE_KEY, name);
-    } catch {
-      // ignore storage errors
-    }
+    const trimmed = name.trim();
+    persistDisplayName(trimmed);
     setIsRoomSaved(false);
     setSavedRoomName('');
     setSaveModalOpen(false);
     setUnsaveModalOpen(false);
-    createRoom(name);
+    createRoom(trimmed);
   };
 
   const handleJoinRoom = (name: string, code: string) => {
-    try {
-      localStorage.setItem(NAME_STORAGE_KEY, name);
-    } catch {
-      // ignore storage errors
-    }
+    const trimmed = name.trim();
+    persistDisplayName(trimmed);
     setIsRoomSaved(false);
     setSavedRoomName('');
     setSaveModalOpen(false);
     setUnsaveModalOpen(false);
-    joinRoom(name, code);
+    joinRoom(trimmed, code);
   };
 
   const handleOpenSavedRoom = (name: string, savedRoom: SavedRoomRecord) => {
-    try {
-      localStorage.setItem(NAME_STORAGE_KEY, name);
-    } catch {
-      // ignore storage errors
-    }
+    const trimmed = name.trim();
+    persistDisplayName(trimmed);
     skipNextAutoSaveRef.current = true;
     setIsRoomSaved(true);
     setSavedRoomName(savedRoom.roomName);
     setSaveModalOpen(false);
     setUnsaveModalOpen(false);
-    rehostRoom(name, savedRoom);
+    rehostRoom(trimmed, savedRoom);
   };
 
   const handleRenameSavedRoom = async (code: string, newName: string) => {
@@ -1035,6 +1036,7 @@ export default function App() {
         savedRooms={savedRooms}
         toasts={toasts}
         onDismissToast={dismissToast}
+        onNameChange={persistDisplayName}
         onCreateRoom={handleCreateRoom}
         onJoinRoom={handleJoinRoom}
         onOpenSavedRoom={handleOpenSavedRoom}

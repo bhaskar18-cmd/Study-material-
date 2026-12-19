@@ -23,12 +23,15 @@ interface LobbyScreenProps {
   savedRooms: SavedRoomRecord[];
   toasts: ToastItem[];
   onDismissToast: (id: string) => void;
+  onNameChange?: (name: string) => void;
   onCreateRoom: (displayName: string) => void;
   onJoinRoom: (displayName: string, roomCode: string) => void;
   onOpenSavedRoom: (displayName: string, room: SavedRoomRecord) => void;
   onRenameSavedRoom: (roomCode: string, newName: string) => Promise<void>;
   onDeleteSavedRoom: (roomCode: string) => Promise<void>;
 }
+
+const NAME_STORAGE_KEY = 'studyboard_display_name';
 
 function formatSavedTime(ts: number): string {
   if (!ts) return 'Recently';
@@ -52,13 +55,20 @@ export function LobbyScreen({
   savedRooms,
   toasts,
   onDismissToast,
+  onNameChange,
   onCreateRoom,
   onJoinRoom,
   onOpenSavedRoom,
   onRenameSavedRoom,
   onDeleteSavedRoom,
 }: LobbyScreenProps) {
-  const [displayName, setDisplayName] = useState(initialName);
+  const [displayName, setDisplayName] = useState(() => {
+    try {
+      return localStorage.getItem(NAME_STORAGE_KEY) || initialName || '';
+    } catch {
+      return initialName || '';
+    }
+  });
   const [roomInput, setRoomInput] = useState(initialRoomCode);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [editingCode, setEditingCode] = useState<string | null>(null);
@@ -83,6 +93,12 @@ export function LobbyScreen({
       });
       return null;
     }
+    try {
+      localStorage.setItem(NAME_STORAGE_KEY, trimmed);
+    } catch {
+      // ignore storage errors
+    }
+    onNameChange?.(trimmed);
     return trimmed;
   };
 
@@ -200,7 +216,15 @@ export function LobbyScreen({
                 maxLength={28}
                 value={displayName}
                 onChange={(e) => {
-                  setDisplayName(e.target.value);
+                  const next = e.target.value;
+                  const trimmed = next.trim();
+                  setDisplayName(next);
+                  try {
+                    localStorage.setItem(NAME_STORAGE_KEY, trimmed);
+                  } catch {
+                    // ignore storage errors
+                  }
+                  onNameChange?.(trimmed);
                   if (validationError) setValidationError(null);
                 }}
                 placeholder="e.g., Aarav, Priya, Alex"
