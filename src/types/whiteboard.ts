@@ -108,6 +108,7 @@ export interface PeerUser {
   color: string;
   isHost: boolean;
   isMicMuted?: boolean;
+  isCamOn?: boolean;
   joinedAt: number;
 }
 
@@ -131,7 +132,7 @@ export interface ToastItem {
 }
 
 export type SyncMessage =
-  | { type: 'HELLO'; userName: string; isMicMuted?: boolean }
+  | { type: 'HELLO'; userName: string; isMicMuted?: boolean; isCamOn?: boolean }
   | { type: 'BYE' }
   | {
       type: 'FULL_SYNC';
@@ -143,6 +144,7 @@ export type SyncMessage =
     }
   | { type: 'USERS_UPDATE'; users: PeerUser[]; toast?: string }
   | { type: 'MIC_STATE_SET'; userId: string; isMuted: boolean }
+  | { type: 'CAM_STATE_SET'; userId: string; isCamOn: boolean }
   | { type: 'STROKE_UPSERT'; boardId: string; stroke: StrokeObject }
   | { type: 'STROKE_REMOVE'; boardId: string; strokeId: string }
   | { type: 'SHAPE_UPSERT'; boardId: string; shape: ShapeObject }

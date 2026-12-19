@@ -4,6 +4,8 @@ import {
   Copy,
   Download,
   FileDown,
+  FileText,
+  Files,
   FolderOpen,
   LogOut,
   MessageSquare,
@@ -13,6 +15,8 @@ import {
   Share2,
   Trash2,
   Users,
+  Video,
+  VideoOff,
 } from 'lucide-react';
 import type { ConnectionStatus } from '../types/whiteboard';
 
@@ -23,13 +27,19 @@ interface TopBarProps {
   unreadChatCount: number;
   isMicMuted: boolean;
   isRequestingMic: boolean;
+  isCamOn: boolean;
+  isRequestingCam: boolean;
+  isExportingPdf: boolean;
   copied: boolean;
   onCopyCode: () => void;
   onShareRoom: () => void;
+  onToggleCamera: () => void;
   onToggleMic: () => void;
   onToggleChat: () => void;
   onToggleUsers: () => void;
   onExportPng: () => void;
+  onExportPagePdf: () => void;
+  onExportAllPdf: () => void;
   onSaveSession: () => void;
   onLoadSessionFile: (file: File) => void;
   onRequestClear: () => void;
@@ -43,13 +53,19 @@ export function TopBar({
   unreadChatCount,
   isMicMuted,
   isRequestingMic,
+  isCamOn,
+  isRequestingCam,
+  isExportingPdf,
   copied,
   onCopyCode,
   onShareRoom,
+  onToggleCamera,
   onToggleMic,
   onToggleChat,
   onToggleUsers,
   onExportPng,
+  onExportPagePdf,
+  onExportAllPdf,
   onSaveSession,
   onLoadSessionFile,
   onRequestClear,
@@ -111,9 +127,9 @@ export function TopBar({
         className="hidden"
       />
 
-      <div className="flex h-12 items-center justify-between gap-2 px-2.5 sm:px-4">
+      <div className="flex h-12 items-center justify-between gap-1.5 px-2 sm:gap-2 sm:px-4">
         {/* Left: Connection dot + Room code copy button */}
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
           <div
             className="flex shrink-0 items-center gap-1.5"
             title={statusConfig.label}
@@ -139,7 +155,7 @@ export function TopBar({
             onClick={onCopyCode}
             title="Copy room code"
             aria-label={`Copy room code ${roomCode}`}
-            className="flex h-10 min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 font-mono text-xs font-semibold tracking-wide text-slate-900 transition-colors hover:bg-slate-100 active:scale-[0.98] whitespace-nowrap shrink-0 sm:px-3 sm:text-sm"
+            className="flex h-10 min-h-[40px] items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 font-mono text-xs font-semibold tracking-wide text-slate-900 transition-colors hover:bg-slate-100 active:scale-[0.98] whitespace-nowrap shrink-0 sm:gap-1.5 sm:px-3 sm:text-sm"
           >
             <span>{roomCode}</span>
             {copied ? (
@@ -150,8 +166,34 @@ export function TopBar({
           </button>
         </div>
 
-        {/* Right: Mic Toggle + Chat Button + Users Count + More Menu */}
-        <div className="relative flex shrink-0 items-center gap-1.5">
+        {/* Right: Camera + Mic + Chat + Users Count + More Menu */}
+        <div className="relative flex shrink-0 items-center gap-1 sm:gap-1.5">
+          <button
+            type="button"
+            disabled={isRequestingCam}
+            onClick={onToggleCamera}
+            aria-label={isCamOn ? 'Turn off camera' : 'Turn on camera'}
+            aria-pressed={isCamOn}
+            title={isCamOn ? 'Turn off camera' : 'Turn on camera'}
+            className={`relative flex h-10 w-9 min-h-[40px] min-w-[36px] items-center justify-center rounded-xl border transition-colors active:scale-[0.98] disabled:opacity-60 shrink-0 sm:w-10 ${
+              isCamOn
+                ? 'border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            {isCamOn ? (
+              <>
+                <Video className="h-4 w-4" />
+                <span
+                  className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-blue-600"
+                  aria-hidden="true"
+                />
+              </>
+            ) : (
+              <VideoOff className="h-4 w-4" />
+            )}
+          </button>
+
           <button
             type="button"
             disabled={isRequestingMic}
@@ -159,7 +201,7 @@ export function TopBar({
             aria-label={isMicMuted ? 'Unmute microphone' : 'Mute microphone'}
             aria-pressed={!isMicMuted}
             title={isMicMuted ? 'Unmute mic (Voice Chat)' : 'Mute mic'}
-            className={`relative flex h-10 w-10 min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border transition-colors active:scale-[0.98] disabled:opacity-60 shrink-0 ${
+            className={`relative flex h-10 w-9 min-h-[40px] min-w-[36px] items-center justify-center rounded-xl border transition-colors active:scale-[0.98] disabled:opacity-60 shrink-0 sm:w-10 ${
               isMicMuted
                 ? 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                 : 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
@@ -187,7 +229,7 @@ export function TopBar({
                 : 'Open room chat'
             }
             title="Room Chat"
-            className="relative flex h-10 w-10 min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 active:scale-[0.98] shrink-0"
+            className="relative flex h-10 w-9 min-h-[40px] min-w-[36px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 active:scale-[0.98] shrink-0 sm:w-10"
           >
             <MessageSquare className="h-4 w-4" />
             {unreadChatCount > 0 && (
@@ -203,7 +245,7 @@ export function TopBar({
             onClick={onToggleUsers}
             aria-label={`${userCount} participants in room. Open list`}
             title="Participants"
-            className="flex h-10 min-h-[40px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 active:scale-[0.98] whitespace-nowrap shrink-0"
+            className="flex h-10 min-h-[40px] min-w-[40px] items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 active:scale-[0.98] whitespace-nowrap shrink-0 sm:gap-1.5 sm:px-2.5"
           >
             <Users className="h-4 w-4 text-blue-600" />
             <span className="tabular-nums">{userCount}</span>
@@ -215,7 +257,7 @@ export function TopBar({
             aria-label="More room actions"
             aria-expanded={moreOpen}
             title="More options"
-            className={`flex h-10 w-10 min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border transition-colors active:scale-[0.98] ${
+            className={`flex h-10 w-9 min-h-[40px] min-w-[36px] items-center justify-center rounded-xl border transition-colors active:scale-[0.98] shrink-0 sm:w-10 ${
               moreOpen
                 ? 'border-slate-900 bg-slate-900 text-white'
                 : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -233,7 +275,7 @@ export function TopBar({
               />
               <div
                 role="menu"
-                className="absolute right-0 top-12 z-50 w-56 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl"
+                className="absolute right-0 top-12 z-50 w-60 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl"
               >
                 <button
                   type="button"
@@ -259,6 +301,34 @@ export function TopBar({
                 >
                   <Download className="h-4 w-4 text-slate-500" />
                   <span>Save as PNG</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={isExportingPdf}
+                  onClick={() => {
+                    setMoreOpen(false);
+                    onExportPagePdf();
+                  }}
+                  className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <FileText className="h-4 w-4 text-slate-500" />
+                  <span>Export Page as PDF</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={isExportingPdf}
+                  onClick={() => {
+                    setMoreOpen(false);
+                    onExportAllPdf();
+                  }}
+                  className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <Files className="h-4 w-4 text-slate-500" />
+                  <span>Export All Pages as PDF</span>
                 </button>
 
                 <div className="my-1 h-px bg-slate-100" />

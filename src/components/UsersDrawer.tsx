@@ -1,4 +1,4 @@
-import { Crown, Mic, MicOff, Users, X } from 'lucide-react';
+import { Crown, Mic, MicOff, Users, Video, X } from 'lucide-react';
 import type { PeerUser } from '../types/whiteboard';
 
 interface UsersDrawerProps {
@@ -79,6 +79,16 @@ export function UsersDrawer({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1.5">
+                  {user.isCamOn && (
+                    <span
+                      className="flex h-6 w-6 items-center justify-center rounded-lg bg-blue-50 text-blue-600"
+                      title="Camera on"
+                      aria-label="Camera on"
+                    >
+                      <Video className="h-3.5 w-3.5" />
+                    </span>
+                  )}
+
                   <span
                     className={`flex h-6 w-6 items-center justify-center rounded-lg ${
                       user.isMicMuted === false

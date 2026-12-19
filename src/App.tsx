@@ -11,14 +11,17 @@ import { LobbyScreen } from './components/LobbyScreen';
 import { PageStrip } from './components/PageStrip';
 import { TopBar } from './components/TopBar';
 import { UsersDrawer } from './components/UsersDrawer';
+import { VideoTilesOverlay } from './components/VideoTilesOverlay';
 import {
   WhiteboardCanvas,
   type WhiteboardCanvasHandle,
 } from './components/WhiteboardCanvas';
 import { usePeerRoom } from './hooks/usePeerRoom';
+import { useVideoChat } from './hooks/useVideoChat';
 import { useVoiceChat } from './hooks/useVoiceChat';
 import {
   INK_COLORS,
+  USER_BADGE_COLORS,
   type BoardPage,
   type BoardState,
   type MediaObject,
@@ -32,6 +35,7 @@ import {
   renderPdfPageToJpeg,
   uid,
 } from './utils/mediaProcessor';
+import { exportBoardsToPdf } from './utils/pdfExporter';
 
 const NAME_STORAGE_KEY = 'studyboard_display_name';
 
@@ -70,6 +74,7 @@ export default function App() {
   const [clearModalOpen, setClearModalOpen] = useState(false);
   const [clearInkOnPageChange, setClearInkOnPageChange] = useState(false);
   const [isRenderingPage, setIsRenderingPage] = useState(false);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
 
   const canvasRef = useRef<WhiteboardCanvasHandle | null>(null);
   const pdfDocsRef = useRef<Map<string, PDFDocumentProxy>>(new Map());
@@ -115,6 +120,7 @@ export default function App() {
     joinRoom,
     leaveRoom,
     syncMicState,
+    syncCamState,
     commitStroke,
     commitShape,
     removeShape,
@@ -173,9 +179,31 @@ export default function App() {
     onToast: pushToast,
   });
 
+  const {
+    isCamOn,
+    isRequestingCam,
+    facingMode,
+    localVideoStream,
+    remoteVideoStreams,
+    toggleCamera,
+    flipCamera,
+    handleIncomingVideoCall,
+  } = useVideoChat({
+    inRoom,
+    peer: peerInstance,
+    myUserId,
+    myName,
+    users,
+    onSyncCamState: syncCamState,
+    onToast: pushToast,
+  });
+
   useEffect(() => {
-    incomingCallHandlerRef.current = handleIncomingCall;
-  }, [handleIncomingCall]);
+    incomingCallHandlerRef.current = (call: MediaConnection) => {
+      handleIncomingCall(call);
+      handleIncomingVideoCall(call);
+    };
+  }, [handleIncomingCall, handleIncomingVideoCall]);
 
   boardStateRef.current = boardState;
 
@@ -632,6 +660,59 @@ export default function App() {
     }
   };
 
+  const handleExportPagePdf = async () => {
+    if (isExportingPdf) return;
+    try {
+      setIsExportingPdf(true);
+      const pageSlug = activePage.name.toLowerCase().replace(/\s+/g, '-');
+      const result = await exportBoardsToPdf(
+        [activePage],
+        `StudyBoard-${roomCode || 'board'}-${pageSlug}.pdf`
+      );
+      if (result === 'saved') {
+        pushToast(`Exported ${activePage.name} as PDF`, 'success');
+      } else if (result === 'shared') {
+        pushToast('PDF ready to save or share', 'success');
+      }
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Failed to export page as PDF.',
+        'error'
+      );
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
+  const handleExportAllPdf = async () => {
+    if (isExportingPdf) return;
+    try {
+      setIsExportingPdf(true);
+      const result = await exportBoardsToPdf(
+        boardState.boards,
+        `StudyBoard-${roomCode || 'board'}.pdf`
+      );
+      if (result === 'saved') {
+        pushToast(
+          `Exported ${boardState.boards.length} ${boardState.boards.length === 1 ? 'page' : 'pages'} as PDF`,
+          'success'
+        );
+      } else if (result === 'shared') {
+        pushToast('PDF ready to save or share', 'success');
+      }
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Failed to export PDF.',
+        'error'
+      );
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
+  const myUserColor =
+    users.find((u) => u.id === myUserId)?.color || USER_BADGE_COLORS[0];
+
   const canControlPdfPages = Boolean(
     activeMedia?.type === 'pdf-page' &&
       (activeMedia.uploaderId === myUserId || isHost)
@@ -660,9 +741,13 @@ export default function App() {
         unreadChatCount={unreadChatCount}
         isMicMuted={isMicMuted}
         isRequestingMic={isRequestingMic}
+        isCamOn={isCamOn}
+        isRequestingCam={isRequestingCam}
+        isExportingPdf={isExportingPdf}
         copied={copiedCode}
         onCopyCode={handleCopyCode}
         onShareRoom={handleShareRoom}
+        onToggleCamera={toggleCamera}
         onToggleMic={toggleMic}
         onToggleChat={() => {
           setUsersDrawerOpen(false);
@@ -678,6 +763,8 @@ export default function App() {
           );
           pushToast('Saved page as PNG', 'success');
         }}
+        onExportPagePdf={handleExportPagePdf}
+        onExportAllPdf={handleExportAllPdf}
         onSaveSession={handleSaveSession}
         onLoadSessionFile={handleLoadSessionFile}
         onRequestClear={() => setClearModalOpen(true)}
@@ -751,6 +838,15 @@ export default function App() {
             ))}
           </div>
         )}
+
+        <VideoTilesOverlay
+          localStream={localVideoStream}
+          facingMode={facingMode}
+          remoteStreams={remoteVideoStreams}
+          myName={myName}
+          myColor={myUserColor}
+          onFlipCamera={flipCamera}
+        />
 
         <RemoteAudioPlayers streams={remoteStreams} />
       </main>

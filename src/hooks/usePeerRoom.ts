@@ -424,6 +424,7 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
           color,
           isHost: false,
           isMicMuted: msg.isMicMuted ?? true,
+          isCamOn: msg.isCamOn ?? false,
           joinedAt: Date.now(),
         };
 
@@ -462,6 +463,18 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
         syncUsers(updatedUsers);
         broadcastFromHost(
           { type: 'MIC_STATE_SET', userId: senderId, isMuted: msg.isMuted },
+          senderId
+        );
+        return;
+      }
+
+      if (msg.type === 'CAM_STATE_SET') {
+        const updatedUsers = usersRef.current.map((u) =>
+          u.id === senderId ? { ...u, isCamOn: msg.isCamOn } : u
+        );
+        syncUsers(updatedUsers);
+        broadcastFromHost(
+          { type: 'CAM_STATE_SET', userId: senderId, isCamOn: msg.isCamOn },
           senderId
         );
         return;
@@ -558,6 +571,14 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
       if (msg.type === 'MIC_STATE_SET') {
         const updatedUsers = usersRef.current.map((u) =>
           u.id === msg.userId ? { ...u, isMicMuted: msg.isMuted } : u
+        );
+        syncUsers(updatedUsers);
+        return;
+      }
+
+      if (msg.type === 'CAM_STATE_SET') {
+        const updatedUsers = usersRef.current.map((u) =>
+          u.id === msg.userId ? { ...u, isCamOn: msg.isCamOn } : u
         );
         syncUsers(updatedUsers);
         return;
@@ -689,6 +710,7 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
           color: USER_BADGE_COLORS[0],
           isHost: true,
           isMicMuted: true,
+          isCamOn: false,
           joinedAt: Date.now(),
         };
         syncUsers([hostUser]);
@@ -817,6 +839,7 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
             type: 'HELLO',
             userName: cleanName,
             isMicMuted: true,
+            isCamOn: false,
           } satisfies SyncMessage);
         });
 
@@ -1258,6 +1281,28 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
     [broadcastFromHost, sendToHost, syncUsers]
   );
 
+  const syncCamState = useCallback(
+    (isCamOn: boolean) => {
+      const uidLocal = myUserIdRef.current;
+      if (!uidLocal) return;
+      const updatedUsers = usersRef.current.map((u) =>
+        u.id === uidLocal ? { ...u, isCamOn } : u
+      );
+      syncUsers(updatedUsers);
+      const msg: SyncMessage = {
+        type: 'CAM_STATE_SET',
+        userId: uidLocal,
+        isCamOn,
+      };
+      if (isHostRef.current) {
+        broadcastFromHost(msg);
+      } else {
+        sendToHost(msg);
+      }
+    },
+    [broadcastFromHost, sendToHost, syncUsers]
+  );
+
   useEffect(() => {
     return () => {
       intentionallyLeavingRef.current = true;
@@ -1284,6 +1329,7 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
     joinRoom,
     leaveRoom,
     syncMicState,
+    syncCamState,
     commitStroke,
     commitShape,
     removeShape,
