@@ -13,6 +13,7 @@ import {
   Shapes,
   Sparkles,
   Square,
+  StickyNote,
   Trash2,
   Type,
   Undo2,
@@ -54,6 +55,7 @@ interface BottomToolbarProps {
   onChangeShapeSize: (size: number) => void;
   onChangeEraserSize: (size: number) => void;
   onUndo: () => void;
+  onAddStickyNote: () => void;
   onUploadFiles: (files: File[]) => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
@@ -119,6 +121,7 @@ export function BottomToolbar({
   onChangeShapeSize,
   onChangeEraserSize,
   onUndo,
+  onAddStickyNote,
   onUploadFiles,
   onZoomIn,
   onZoomOut,
@@ -530,8 +533,19 @@ export function BottomToolbar({
             aria-hidden="true"
           />
 
-          {/* Upload & Undo */}
+          {/* Sticky, Upload & Undo */}
           <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={onAddStickyNote}
+              aria-label="Add sticky note card"
+              title="Add Sticky Note"
+              className="flex h-11 min-h-[40px] min-w-[46px] flex-col items-center justify-center rounded-xl px-2 text-[10px] font-medium text-amber-700 transition-colors hover:bg-amber-50 active:scale-95 whitespace-nowrap shrink-0 sm:h-10 sm:flex-row sm:gap-1.5 sm:px-2.5 sm:text-xs"
+            >
+              <StickyNote className="h-4 w-4" />
+              <span className="mt-0.5 sm:mt-0">Sticky</span>
+            </button>
+
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}

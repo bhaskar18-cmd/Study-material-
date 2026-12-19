@@ -10,6 +10,8 @@ import {
   type MediaObject,
   type PeerUser,
   type ShapeObject,
+  type SideNoteData,
+  type StickyNoteObject,
   type StrokeObject,
   type SyncMessage,
   type TextObject,
@@ -17,6 +19,7 @@ import {
   USER_BADGE_COLORS,
 } from '../types/whiteboard';
 import { uid } from '../utils/mediaProcessor';
+import type { SavedRoomRecord } from '../utils/savedRoomsDb';
 
 const PEER_PREFIX = 'sb26-room-';
 const ROOM_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -38,11 +41,33 @@ export function createBoardPage(
   return {
     id,
     name,
+    starred: false,
     strokes: [],
     shapes: [],
     textItems: [],
+    stickyNotes: [],
+    sideNote: { content: '', updatedAt: 0 },
     mediaItems: [],
     backgroundStyle,
+  };
+}
+
+function normalizeBoardState(state: BoardState): BoardState {
+  return {
+    ...state,
+    boards: state.boards.map((p) => ({
+      ...p,
+      starred: Boolean(p.starred),
+      strokes: Array.isArray(p.strokes) ? p.strokes : [],
+      shapes: Array.isArray(p.shapes) ? p.shapes : [],
+      textItems: Array.isArray(p.textItems) ? p.textItems : [],
+      stickyNotes: Array.isArray(p.stickyNotes) ? p.stickyNotes : [],
+      sideNote:
+        p.sideNote && typeof p.sideNote.content === 'string'
+          ? p.sideNote
+          : { content: '', updatedAt: 0 },
+      mediaItems: Array.isArray(p.mediaItems) ? p.mediaItems : [],
+    })),
   };
 }
 
@@ -102,8 +127,13 @@ function updateBoardById(
 }
 
 type UndoEntry =
-  | { action: 'remove'; kind: 'stroke' | 'shape' | 'text'; id: string }
-  | { action: 'restore'; kind: 'shape'; item: ShapeObject };
+  | {
+      action: 'remove';
+      kind: 'stroke' | 'shape' | 'text' | 'sticky';
+      id: string;
+    }
+  | { action: 'restore'; kind: 'shape'; item: ShapeObject }
+  | { action: 'restore'; kind: 'sticky'; item: StickyNoteObject };
 
 interface UsePeerRoomOptions {
   onPdfPageRequested?: (
@@ -288,6 +318,30 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
             }))
           );
           break;
+        case 'STICKY_UPSERT':
+          syncBoardState((prev) =>
+            updateBoardById(prev, msg.boardId, (page) => ({
+              ...page,
+              stickyNotes: upsertById(page.stickyNotes, msg.sticky),
+            }))
+          );
+          break;
+        case 'STICKY_REMOVE':
+          syncBoardState((prev) =>
+            updateBoardById(prev, msg.boardId, (page) => ({
+              ...page,
+              stickyNotes: page.stickyNotes.filter((s) => s.id !== msg.stickyId),
+            }))
+          );
+          break;
+        case 'BOARD_SIDE_NOTE_SET':
+          syncBoardState((prev) =>
+            updateBoardById(prev, msg.boardId, (page) => ({
+              ...page,
+              sideNote: msg.sideNote,
+            }))
+          );
+          break;
         case 'MEDIA_ADD':
           syncBoardState((prev) =>
             updateBoardById(prev, msg.boardId, (page) => {
@@ -378,6 +432,22 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
             };
           });
           break;
+        case 'BOARD_PAGE_RENAME':
+          syncBoardState((prev) =>
+            updateBoardById(prev, msg.boardId, (page) => ({
+              ...page,
+              name: msg.name.trim() || page.name,
+            }))
+          );
+          break;
+        case 'BOARD_PAGE_STAR_SET':
+          syncBoardState((prev) =>
+            updateBoardById(prev, msg.boardId, (page) => ({
+              ...page,
+              starred: msg.starred,
+            }))
+          );
+          break;
         case 'BOARD_BACKGROUND_SET':
           syncBoardState((prev) =>
             updateBoardById(prev, msg.boardId, (page) => ({
@@ -394,13 +464,14 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
               strokes: [],
               shapes: [],
               textItems: [],
+              stickyNotes: [],
               mediaItems: msg.includeMedia ? [] : page.mediaItems,
             }))
           );
           break;
         case 'SESSION_RESTORE':
           undoStacksRef.current.clear();
-          syncBoardState(() => msg.state);
+          syncBoardState(() => normalizeBoardState(msg.state));
           break;
       }
     },
@@ -549,7 +620,7 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
 
       if (msg.type === 'FULL_SYNC') {
         undoStacksRef.current.clear();
-        syncBoardState(() => msg.state);
+        syncBoardState(() => normalizeBoardState(msg.state));
         syncChatMessages(() => msg.chatMessages || []);
         syncUsers(msg.users);
         setStatus('connected');
@@ -674,14 +745,22 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
     setErrorMessage(null);
   }, [cleanupPeer, syncBoardState, syncChatMessages, syncUsers]);
 
-  const createRoom = useCallback(
-    (displayName: string) => {
+  const startHostPeer = useCallback(
+    (
+      displayName: string,
+      code: string,
+      initialState: BoardState,
+      regenerateOnUnavailable: boolean
+    ) => {
       intentionallyLeavingRef.current = false;
       cleanupPeer();
 
       const cleanName = displayName.trim().slice(0, 28) || 'Host';
       myNameRef.current = cleanName;
-      const code = generateRoomCode();
+      const normalizedState =
+        initialState.boards.length > 0
+          ? normalizeBoardState(initialState)
+          : createInitialBoardState();
       const hostPeerId = roomCodeToPeerId(code);
 
       setStatus('connecting');
@@ -715,7 +794,8 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
         };
         syncUsers([hostUser]);
         syncChatMessages(() => []);
-        syncBoardState(() => createInitialBoardState());
+        boardRef.current = normalizedState;
+        syncBoardState(() => normalizedState);
         undoStacksRef.current.clear();
         setInRoom(true);
         setStatus('connected');
@@ -764,7 +844,20 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
 
       peer.on('error', (err) => {
         if (err.type === 'unavailable-id') {
-          createRoom(cleanName);
+          if (regenerateOnUnavailable) {
+            startHostPeer(
+              cleanName,
+              generateRoomCode(),
+              normalizedState,
+              true
+            );
+            return;
+          }
+          cleanupPeer();
+          setStatus('error');
+          setErrorMessage(
+            `Room ${code} is already active on the network. Wait a moment to rehost, or join it using the code above.`
+          );
           return;
         }
         setStatus('error');
@@ -782,6 +875,41 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
       syncChatMessages,
       syncUsers,
     ]
+  );
+
+  const createRoom = useCallback(
+    (displayName: string) => {
+      startHostPeer(
+        displayName,
+        generateRoomCode(),
+        createInitialBoardState(),
+        true
+      );
+    },
+    [startHostPeer]
+  );
+
+  const rehostRoom = useCallback(
+    (displayName: string, savedRoom: SavedRoomRecord) => {
+      const targetCode = normalizeRoomCode(savedRoom.roomCode);
+      const fallbackActiveId = savedRoom.boards[0]?.id || 'page-1';
+      const activeBoardId =
+        savedRoom.activeBoardId &&
+        savedRoom.boards.some((b) => b.id === savedRoom.activeBoardId)
+          ? savedRoom.activeBoardId
+          : fallbackActiveId;
+
+      startHostPeer(
+        displayName,
+        targetCode,
+        {
+          boards: savedRoom.boards,
+          activeBoardId,
+        },
+        false
+      );
+    },
+    [startHostPeer]
   );
 
   const joinRoom = useCallback(
@@ -996,6 +1124,13 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
     [broadcastFromHost, dispatchAction, sendToHost]
   );
 
+  const removeStroke = useCallback(
+    (boardId: string, strokeId: string) => {
+      dispatchAction({ type: 'STROKE_REMOVE', boardId, strokeId });
+    },
+    [dispatchAction]
+  );
+
   const commitShape = useCallback(
     (boardId: string, shape: ShapeObject, recordUndo = false) => {
       if (recordUndo) {
@@ -1049,6 +1184,50 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
     [dispatchAction]
   );
 
+  const upsertStickyNote = useCallback(
+    (boardId: string, sticky: StickyNoteObject, recordUndo = false) => {
+      if (recordUndo) {
+        pushUndoEntry(boardId, {
+          action: 'remove',
+          kind: 'sticky',
+          id: sticky.id,
+        });
+      }
+      dispatchAction({ type: 'STICKY_UPSERT', boardId, sticky });
+    },
+    [dispatchAction]
+  );
+
+  const removeStickyNote = useCallback(
+    (boardId: string, stickyId: string, recordUndo = true) => {
+      if (recordUndo) {
+        const page = boardRef.current.boards.find((b) => b.id === boardId);
+        const existing = page?.stickyNotes.find((s) => s.id === stickyId);
+        if (existing) {
+          pushUndoEntry(boardId, {
+            action: 'restore',
+            kind: 'sticky',
+            item: existing,
+          });
+        }
+      }
+      dispatchAction({ type: 'STICKY_REMOVE', boardId, stickyId });
+    },
+    [dispatchAction]
+  );
+
+  const setBoardSideNote = useCallback(
+    (boardId: string, content: string) => {
+      const sideNote: SideNoteData = {
+        content,
+        updatedAt: Date.now(),
+        updatedBy: myNameRef.current || 'Student',
+      };
+      dispatchAction({ type: 'BOARD_SIDE_NOTE_SET', boardId, sideNote });
+    },
+    [dispatchAction]
+  );
+
   const undoLastAction = useCallback(
     (boardId: string) => {
       const stack = undoStacksRef.current.get(boardId);
@@ -1068,6 +1247,17 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
               type: 'SHAPE_UPSERT',
               boardId,
               shape: last.item,
+            });
+            return true;
+          }
+          if (
+            last.kind === 'sticky' &&
+            !page.stickyNotes.some((s) => s.id === last.item.id)
+          ) {
+            dispatchAction({
+              type: 'STICKY_UPSERT',
+              boardId,
+              sticky: last.item,
             });
             return true;
           }
@@ -1095,6 +1285,15 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
         } else if (last.kind === 'text') {
           if (page.textItems.some((t) => t.id === last.id)) {
             dispatchAction({ type: 'TEXT_REMOVE', boardId, textId: last.id });
+            return true;
+          }
+        } else if (last.kind === 'sticky') {
+          if (page.stickyNotes.some((s) => s.id === last.id)) {
+            dispatchAction({
+              type: 'STICKY_REMOVE',
+              boardId,
+              stickyId: last.id,
+            });
             return true;
           }
         }
@@ -1205,6 +1404,22 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
     (boardId: string) => {
       if (boardRef.current.boards.length <= 1) return;
       dispatchAction({ type: 'BOARD_PAGE_DELETE', boardId });
+    },
+    [dispatchAction]
+  );
+
+  const renameBoardPage = useCallback(
+    (boardId: string, name: string) => {
+      const clean = name.trim().slice(0, 40);
+      if (!clean) return;
+      dispatchAction({ type: 'BOARD_PAGE_RENAME', boardId, name: clean });
+    },
+    [dispatchAction]
+  );
+
+  const toggleBoardStar = useCallback(
+    (boardId: string, starred: boolean) => {
+      dispatchAction({ type: 'BOARD_PAGE_STAR_SET', boardId, starred });
     },
     [dispatchAction]
   );
@@ -1326,15 +1541,20 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
     pushToast,
     dismissToast,
     createRoom,
+    rehostRoom,
     joinRoom,
     leaveRoom,
     syncMicState,
     syncCamState,
     commitStroke,
+    removeStroke,
     commitShape,
     removeShape,
     commitText,
     removeText,
+    upsertStickyNote,
+    removeStickyNote,
+    setBoardSideNote,
     undoLastAction,
     addMediaItems,
     upsertMedia,
@@ -1344,6 +1564,8 @@ export function usePeerRoom(options: UsePeerRoomOptions = {}) {
     addBoardPage,
     selectBoardPage,
     deleteBoardPage,
+    renameBoardPage,
+    toggleBoardStar,
     setBoardBackground,
     clearBoard,
     restoreSession,

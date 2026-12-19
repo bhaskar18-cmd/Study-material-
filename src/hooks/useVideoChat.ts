@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
+import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import type Peer from 'peerjs';
 import type { MediaConnection } from 'peerjs';
 import type { PeerUser, ToastItem } from '../types/whiteboard';
@@ -72,6 +74,9 @@ export function useVideoChat({
   const outgoingCallsRef = useRef<Map<string, MediaConnection>>(new Map());
   const incomingCallsRef = useRef<Map<string, MediaConnection>>(new Map());
   const remoteStreamsMapRef = useRef<Map<string, MediaStream>>(new Map());
+  const wasCamOnBeforePauseRef = useRef(false);
+  const isPausedByLifecycleRef = useRef(false);
+  const isResumingCamRef = useRef(false);
 
   const syncRemoteStreamsState = useCallback(() => {
     const list: RemoteVideoStream[] = [];
@@ -197,12 +202,59 @@ export function useVideoChat({
     }
 
     isCamOnRef.current = false;
+    wasCamOnBeforePauseRef.current = false;
+    isPausedByLifecycleRef.current = false;
     setIsCamOn(false);
     setLocalVideoStream(null);
     if (syncState) {
       onSyncCamStateRef.current(false);
     }
   }, []);
+
+  const replaceOrRecallVideoTrack = useCallback(
+    (stream: MediaStream) => {
+      const newVideoTrack = stream.getVideoTracks()[0];
+      if (!newVideoTrack) return;
+
+      const peersToRecall: string[] = [];
+      outgoingCallsRef.current.forEach((call, targetPeerId) => {
+        const sender = call.peerConnection
+          ?.getSenders()
+          .find((s) => s.track?.kind === 'video');
+        if (sender && typeof sender.replaceTrack === 'function') {
+          sender.replaceTrack(newVideoTrack).catch(() => {
+            peersToRecall.push(targetPeerId);
+          });
+        } else {
+          peersToRecall.push(targetPeerId);
+        }
+      });
+
+      for (const user of usersRef.current) {
+        if (
+          user.id !== myUserIdRef.current &&
+          !outgoingCallsRef.current.has(user.id) &&
+          !peersToRecall.includes(user.id)
+        ) {
+          peersToRecall.push(user.id);
+        }
+      }
+
+      for (const targetPeerId of peersToRecall) {
+        const oldCall = outgoingCallsRef.current.get(targetPeerId);
+        if (oldCall) {
+          try {
+            oldCall.close();
+          } catch {
+            // ignore
+          }
+          outgoingCallsRef.current.delete(targetPeerId);
+        }
+        callPeerWithVideo(targetPeerId, stream);
+      }
+    },
+    [callPeerWithVideo]
+  );
 
   const cleanupAllVideo = useCallback(() => {
     stopLocalCamera(false);
@@ -233,6 +285,111 @@ export function useVideoChat({
       cleanupAllVideo();
     };
   }, [cleanupAllVideo]);
+
+  // Auto-pause camera when app loses focus / opens file picker, and resume on return
+  useEffect(() => {
+    if (!inRoom) return;
+
+    const pauseCameraForBackground = () => {
+      if (!isCamOnRef.current || isPausedByLifecycleRef.current) return;
+      wasCamOnBeforePauseRef.current = true;
+      isPausedByLifecycleRef.current = true;
+      if (localStreamRef.current) {
+        localStreamRef.current.getTracks().forEach((track) => {
+          try {
+            track.stop();
+          } catch {
+            // ignore
+          }
+        });
+        localStreamRef.current = null;
+      }
+      setLocalVideoStream(null);
+    };
+
+    const resumeCameraFromBackground = async () => {
+      if (!isPausedByLifecycleRef.current) return;
+      isPausedByLifecycleRef.current = false;
+
+      if (
+        !inRoomRef.current ||
+        !wasCamOnBeforePauseRef.current ||
+        !isCamOnRef.current ||
+        isResumingCamRef.current
+      ) {
+        wasCamOnBeforePauseRef.current = false;
+        return;
+      }
+
+      if (
+        typeof navigator === 'undefined' ||
+        !navigator.mediaDevices ||
+        typeof navigator.mediaDevices.getUserMedia !== 'function'
+      ) {
+        wasCamOnBeforePauseRef.current = false;
+        return;
+      }
+
+      wasCamOnBeforePauseRef.current = false;
+      isResumingCamRef.current = true;
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: buildVideoConstraints(facingModeRef.current),
+          audio: false,
+        });
+
+        if (!inRoomRef.current || !isCamOnRef.current) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+
+        localStreamRef.current = stream;
+        setLocalVideoStream(stream);
+        replaceOrRecallVideoTrack(stream);
+      } catch {
+        onToastRef.current(
+          'Could not resume camera automatically.',
+          'warning'
+        );
+        stopLocalCamera(true);
+      } finally {
+        isResumingCamRef.current = false;
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        pauseCameraForBackground();
+      } else {
+        void resumeCameraFromBackground();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    let appStateHandle: PluginListenerHandle | null = null;
+    if (Capacitor.isNativePlatform()) {
+      CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) {
+          void resumeCameraFromBackground();
+        } else {
+          pauseCameraForBackground();
+        }
+      })
+        .then((handle) => {
+          appStateHandle = handle;
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (appStateHandle) {
+        void appStateHandle.remove();
+      }
+    };
+  }, [inRoom, replaceOrRecallVideoTrack, stopLocalCamera]);
 
   // Keep camera connections synced with room participants and late joiners
   useEffect(() => {
@@ -405,42 +562,14 @@ export function useVideoChat({
       setFacingMode(appliedFacing);
       setLocalVideoStream(newStream);
 
-      const newVideoTrack = newStream.getVideoTracks()[0];
-      if (newVideoTrack) {
-        const peersToRecall: string[] = [];
-        outgoingCallsRef.current.forEach((call, targetPeerId) => {
-          const sender = call.peerConnection
-            ?.getSenders()
-            .find((s) => s.track?.kind === 'video');
-          if (sender && typeof sender.replaceTrack === 'function') {
-            sender.replaceTrack(newVideoTrack).catch(() => {
-              peersToRecall.push(targetPeerId);
-            });
-          } else {
-            peersToRecall.push(targetPeerId);
-          }
-        });
-
-        for (const targetPeerId of peersToRecall) {
-          const oldCall = outgoingCallsRef.current.get(targetPeerId);
-          if (oldCall) {
-            try {
-              oldCall.close();
-            } catch {
-              // ignore
-            }
-            outgoingCallsRef.current.delete(targetPeerId);
-          }
-          callPeerWithVideo(targetPeerId, newStream);
-        }
-      }
+      replaceOrRecallVideoTrack(newStream);
     } catch {
       onToastRef.current('Could not switch camera.', 'error');
       stopLocalCamera(true);
     } finally {
       setIsRequestingCam(false);
     }
-  }, [callPeerWithVideo, isRequestingCam, stopLocalCamera]);
+  }, [isRequestingCam, replaceOrRecallVideoTrack, stopLocalCamera]);
 
   return {
     isCamOn,

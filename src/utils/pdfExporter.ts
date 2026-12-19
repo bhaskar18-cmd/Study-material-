@@ -7,6 +7,7 @@ import {
   drawBackground,
   drawShape,
   drawSmoothStroke,
+  drawStickyNotes,
   drawTextObjects,
   getShapeBounds,
 } from './canvasRenderer';
@@ -79,6 +80,10 @@ function computePageBounds(
       }
     }
     expand(item.x, item.y, item.x + maxW, item.y + lines.length * lineHeight);
+  }
+
+  for (const sticky of page.stickyNotes || []) {
+    expand(sticky.x, sticky.y, sticky.x + sticky.width, sticky.y + sticky.height);
   }
 
   if (!Number.isFinite(minX) || !Number.isFinite(minY)) {
@@ -193,7 +198,7 @@ async function renderBoardPageToJpeg(page: BoardPage): Promise<{
   ctx.drawImage(inkCanvas, 0, 0);
   ctx.restore();
 
-  // 4. Shapes & Text annotations
+  // 4. Shapes, Text annotations & Sticky Notes
   ctx.save();
   ctx.translate(cam.offsetX, cam.offsetY);
   ctx.scale(cam.scale, cam.scale);
@@ -201,6 +206,7 @@ async function renderBoardPageToJpeg(page: BoardPage): Promise<{
     drawShape(ctx, shape);
   }
   drawTextObjects(ctx, page.textItems, false);
+  drawStickyNotes(ctx, page.stickyNotes || []);
   ctx.restore();
 
   return {

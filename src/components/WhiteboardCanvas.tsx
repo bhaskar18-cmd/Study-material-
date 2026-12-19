@@ -16,6 +16,7 @@ import {
   type Point,
   type ShapeObject,
   type ShapeType,
+  type StickyNoteObject,
   type StrokeObject,
   type TextObject,
   type ToolType,
@@ -24,16 +25,20 @@ import {
   drawBackground,
   drawShape,
   drawSmoothStroke,
+  drawStickyNotes,
   drawTextObjects,
   getShapeBounds,
 } from '../utils/canvasRenderer';
 import { uid } from '../utils/mediaProcessor';
+import { detectSnappedShape } from '../utils/shapeSnap';
+import { StickyNotesOverlay } from './StickyNotesOverlay';
 
 export interface WhiteboardCanvasHandle {
   zoomIn: () => void;
   zoomOut: () => void;
   resetView: () => void;
   centerOnMedia: (media: MediaObject) => void;
+  createStickyNote: () => void;
   exportPng: (fileName?: string) => void;
   getViewportCenterWorld: () => Point;
   pushRemoteLaserPoint: (packet: LaserPointPacket) => void;
@@ -57,6 +62,7 @@ interface WhiteboardCanvasProps {
     stroke: StrokeObject,
     recordUndo: boolean
   ) => void;
+  onRemoveStroke: (boardId: string, strokeId: string) => void;
   onCommitShape: (
     boardId: string,
     shape: ShapeObject,
@@ -69,6 +75,12 @@ interface WhiteboardCanvasProps {
     recordUndo: boolean
   ) => void;
   onRemoveText: (boardId: string, textId: string) => void;
+  onUpsertSticky: (
+    boardId: string,
+    sticky: StickyNoteObject,
+    recordUndo: boolean
+  ) => void;
+  onRemoveSticky: (boardId: string, stickyId: string) => void;
   onTransformMedia: (
     boardId: string,
     mediaId: string,
@@ -238,10 +250,13 @@ export const WhiteboardCanvas = forwardRef<
     onSelectMedia,
     onSelectShapeItem,
     onCommitStroke,
+    onRemoveStroke,
     onCommitShape,
     onRemoveShape,
     onCommitText,
     onRemoveText,
+    onUpsertSticky,
+    onRemoveSticky,
     onTransformMedia,
     onLaserPoint,
     onScaleChange,
@@ -252,6 +267,7 @@ export const WhiteboardCanvas = forwardRef<
   const committedCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const inkCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stickyLayerRef = useRef<HTMLDivElement | null>(null);
 
   const activePageRef = useRef<BoardPage>(activePage);
   const activeToolRef = useRef<ToolType>(activeTool);
@@ -301,6 +317,9 @@ export const WhiteboardCanvas = forwardRef<
 
   const drawingStrokeRef = useRef<StrokeObject | null>(null);
   const drawingShapeRef = useRef<ShapeObject | null>(null);
+  const snappedShapeRef = useRef<ShapeObject | null>(null);
+  const holdSnapTimerRef = useRef<number | null>(null);
+  const holdAnchorScreenRef = useRef<Point | null>(null);
   const eraserPointerWorldRef = useRef<Point | null>(null);
   const erasedShapeIdsRef = useRef<Set<string>>(new Set());
   const eraserStartWorldRef = useRef<Point | null>(null);
@@ -353,7 +372,22 @@ export const WhiteboardCanvas = forwardRef<
   const previewRafRef = useRef<number | null>(null);
 
   const [textDraft, setTextDraft] = useState<TextDraft | null>(null);
+  const [editingStickyId, setEditingStickyId] = useState<string | null>(null);
   const textInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const syncStickyLayerTransform = useCallback(() => {
+    const el = stickyLayerRef.current;
+    if (!el) return;
+    const cam = cameraRef.current;
+    el.style.transform = `translate(${cam.offsetX}px, ${cam.offsetY}px) scale(${cam.scale})`;
+  }, []);
+
+  const clearHoldSnapTimer = useCallback(() => {
+    if (holdSnapTimerRef.current !== null) {
+      window.clearTimeout(holdSnapTimerRef.current);
+      holdSnapTimerRef.current = null;
+    }
+  }, []);
 
   // Layer 1 renderer
   const renderCommittedNow = useCallback(() => {
@@ -380,6 +414,7 @@ export const WhiteboardCanvas = forwardRef<
     const cam = cameraRef.current;
     const page = activePageRef.current;
     const tool = activeToolRef.current;
+    syncStickyLayerTransform();
 
     // 1. Background (Blank / Ruled / Grid / Dark Blackboard)
     ctx.save();
@@ -548,7 +583,7 @@ export const WhiteboardCanvas = forwardRef<
     ctx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
 
     const liveStroke = drawingStrokeRef.current;
-    const liveShape = drawingShapeRef.current;
+    const liveShape = snappedShapeRef.current || drawingShapeRef.current;
     const eraserPt = eraserPointerWorldRef.current;
 
     if (liveStroke && !liveStroke.isEraser) {
@@ -560,6 +595,17 @@ export const WhiteboardCanvas = forwardRef<
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.translate(cam.offsetX, cam.offsetY);
       ctx.scale(cam.scale, cam.scale);
+      if (snappedShapeRef.current) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(37, 99, 235, 0.35)';
+        ctx.lineWidth = liveShape.strokeWidth + 6 / cam.scale;
+        drawShape(ctx, {
+          ...liveShape,
+          color: 'rgba(37, 99, 235, 0.25)',
+          strokeWidth: liveShape.strokeWidth + 5 / cam.scale,
+        });
+        ctx.restore();
+      }
       drawShape(ctx, liveShape);
     } else if (eraserPt && activeToolRef.current === 'eraser') {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -769,10 +815,17 @@ export const WhiteboardCanvas = forwardRef<
     requestCommittedRender();
   }, [activePage.mediaItems, requestCommittedRender]);
 
-  // Dismiss open text draft cleanly when switching pages
+  // Dismiss open text draft & sticky edit cleanly when switching pages
   useEffect(() => {
     setTextDraft(null);
+    setEditingStickyId(null);
   }, [activePage.id]);
+
+  useEffect(() => {
+    return () => {
+      clearHoldSnapTimer();
+    };
+  }, [clearHoldSnapTimer]);
 
   // Redraw Layer 1 & Layer 2 when committed page state, selection, or tool changes
   useEffect(() => {
@@ -954,6 +1007,37 @@ export const WhiteboardCanvas = forwardRef<
           y: (height / 2 - cam.offsetY) / cam.scale,
         };
       },
+      createStickyNote: () => {
+        const { width, height } = viewportSizeRef.current;
+        const cam = cameraRef.current;
+        const centerX = (width / 2 - cam.offsetX) / cam.scale;
+        const centerY = (height / 2 - cam.offsetY) / cam.scale;
+        const existingCount = activePageRef.current.stickyNotes.length;
+        const stagger = (existingCount % 5) * 24 - 24;
+        const cardW = 240;
+        const cardH = 200;
+        const colors: StickyNoteObject['color'][] = [
+          'yellow',
+          'blue',
+          'green',
+          'pink',
+        ];
+        const newSticky: StickyNoteObject = {
+          id: uid('stk'),
+          userId: myUserId,
+          x: Math.round(centerX - cardW / 2 + stagger),
+          y: Math.round(centerY - cardH / 2 + stagger),
+          width: cardW,
+          height: cardH,
+          color: colors[existingCount % colors.length],
+          title: 'Study Note',
+          content: '',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+        onUpsertSticky(activePageRef.current.id, newSticky, true);
+        setEditingStickyId(newSticky.id);
+      },
       pushRemoteLaserPoint: (packet: LaserPointPacket) => {
         const existing = laserTrailsRef.current.get(packet.userId);
         const pt: LaserTrailPoint = {
@@ -1021,7 +1105,7 @@ export const WhiteboardCanvas = forwardRef<
           ctx.restore();
         }
 
-        // Shapes + Text layer
+        // Shapes + Text + Sticky Notes layer
         ctx.save();
         ctx.translate(cam.offsetX, cam.offsetY);
         ctx.scale(cam.scale, cam.scale);
@@ -1029,6 +1113,7 @@ export const WhiteboardCanvas = forwardRef<
           drawShape(ctx, shape);
         }
         drawTextObjects(ctx, page.textItems, false);
+        drawStickyNotes(ctx, page.stickyNotes);
         ctx.restore();
 
         const dataUrl = outCanvas.toDataURL('image/png');
@@ -1040,7 +1125,13 @@ export const WhiteboardCanvas = forwardRef<
         document.body.removeChild(link);
       },
     }),
-    [requestCommittedRender, requestPreviewRender, setZoomAroundPoint]
+    [
+      myUserId,
+      onUpsertSticky,
+      requestCommittedRender,
+      requestPreviewRender,
+      setZoomAroundPoint,
+    ]
   );
 
   const screenToWorld = (sx: number, sy: number): Point => {
@@ -1226,6 +1317,33 @@ export const WhiteboardCanvas = forwardRef<
     }
   };
 
+  const scheduleHoldSnap = useCallback(
+    (boardId: string, strokeId: string) => {
+      clearHoldSnapTimer();
+      holdSnapTimerRef.current = window.setTimeout(() => {
+        holdSnapTimerRef.current = null;
+        const live = drawingStrokeRef.current;
+        if (!live || live.id !== strokeId || live.isEraser || live.isHighlighter) {
+          return;
+        }
+        const snapped = detectSnappedShape(
+          live.points,
+          cameraRef.current.scale,
+          live.color,
+          live.size,
+          live.userId
+        );
+        if (!snapped) return;
+
+        drawingStrokeRef.current = null;
+        snappedShapeRef.current = snapped;
+        onRemoveStroke(boardId, live.id);
+        renderPreviewNow();
+      }, 500);
+    },
+    [clearHoldSnapTimer, onRemoveStroke, renderPreviewNow]
+  );
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.preventDefault();
 
@@ -1239,6 +1357,8 @@ export const WhiteboardCanvas = forwardRef<
 
     // 2-finger pinch-to-zoom & pan takes priority
     if (activePointersRef.current.size === 2) {
+      clearHoldSnapTimer();
+      snappedShapeRef.current = null;
       if (
         (drawingStrokeRef.current || drawingShapeRef.current) &&
         Date.now() - strokeStartedAtRef.current < 160
@@ -1475,8 +1595,14 @@ export const WhiteboardCanvas = forwardRef<
       createdAt: Date.now(),
     };
     drawingStrokeRef.current = stroke;
+    snappedShapeRef.current = null;
     strokeStartedAtRef.current = Date.now();
     lastStrokeEmitRef.current = Date.now();
+
+    if (!isEraser && !isHighlighter) {
+      holdAnchorScreenRef.current = pt;
+      scheduleHoldSnap(activePageRef.current.id, stroke.id);
+    }
 
     if (isEraser) {
       erasedShapeIdsRef.current.clear();
@@ -1639,6 +1765,21 @@ export const WhiteboardCanvas = forwardRef<
       return;
     }
 
+    if (snappedShapeRef.current) {
+      if (
+        snappedShapeRef.current.type === 'line' ||
+        snappedShapeRef.current.type === 'arrow'
+      ) {
+        snappedShapeRef.current = {
+          ...snappedShapeRef.current,
+          x2: worldPt.x,
+          y2: worldPt.y,
+        };
+        requestPreviewRender();
+      }
+      return;
+    }
+
     if (drawingShapeRef.current) {
       drawingShapeRef.current = {
         ...drawingShapeRef.current,
@@ -1650,6 +1791,21 @@ export const WhiteboardCanvas = forwardRef<
     }
 
     if (drawingStrokeRef.current) {
+      if (
+        !drawingStrokeRef.current.isEraser &&
+        !drawingStrokeRef.current.isHighlighter &&
+        holdAnchorScreenRef.current
+      ) {
+        const movedScreen = Math.hypot(
+          pt.x - holdAnchorScreenRef.current.x,
+          pt.y - holdAnchorScreenRef.current.y
+        );
+        if (movedScreen > 7) {
+          holdAnchorScreenRef.current = pt;
+          scheduleHoldSnap(activePageRef.current.id, drawingStrokeRef.current.id);
+        }
+      }
+
       const pts = drawingStrokeRef.current.points;
       const last = pts[pts.length - 1];
       const dist = Math.hypot(worldPt.x - last.x, worldPt.y - last.y);
@@ -1690,6 +1846,8 @@ export const WhiteboardCanvas = forwardRef<
 
   const finishPointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.preventDefault();
+    clearHoldSnapTimer();
+    holdAnchorScreenRef.current = null;
     activePointersRef.current.delete(e.pointerId);
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
@@ -1739,6 +1897,24 @@ export const WhiteboardCanvas = forwardRef<
           Math.round(preview.width),
           Math.round(preview.height)
         );
+      }
+    }
+
+    if (snappedShapeRef.current) {
+      const finishedShape = { ...snappedShapeRef.current };
+      snappedShapeRef.current = null;
+      const dx = Math.abs(finishedShape.x2 - finishedShape.x1);
+      const dy = Math.abs(finishedShape.y2 - finishedShape.y1);
+      if (dx >= 2 || dy >= 2) {
+        activePageRef.current = {
+          ...activePageRef.current,
+          shapes: [...activePageRef.current.shapes, finishedShape],
+        };
+        renderCommittedNow();
+        renderPreviewNow();
+        onCommitShape(activePageRef.current.id, finishedShape, true);
+      } else {
+        renderPreviewNow();
       }
     }
 
@@ -1839,6 +2015,20 @@ export const WhiteboardCanvas = forwardRef<
       <canvas
         ref={previewCanvasRef}
         className="pointer-events-none absolute inset-0 block h-full w-full touch-none select-none"
+      />
+
+      {/* World-Space Sticky Notes Overlay */}
+      <StickyNotesOverlay
+        stickyNotes={activePage.stickyNotes}
+        editingStickyId={editingStickyId}
+        cameraRef={cameraRef}
+        layerRef={stickyLayerRef}
+        onStartEdit={(id) => setEditingStickyId(id)}
+        onStopEdit={() => setEditingStickyId(null)}
+        onUpsertSticky={(sticky, recordUndo) =>
+          onUpsertSticky(activePage.id, sticky, recordUndo)
+        }
+        onRemoveSticky={(stickyId) => onRemoveSticky(activePage.id, stickyId)}
       />
 
       {/* Mobile & Desktop Friendly Text Editor Overlay */}

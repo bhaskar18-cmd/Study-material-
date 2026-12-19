@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { BackgroundMode } from '@anuradev/capacitor-background-mode';
+import { Capacitor } from '@capacitor/core';
 import type Peer from 'peerjs';
 import type { MediaConnection } from 'peerjs';
 import type { PeerUser, ToastItem } from '../types/whiteboard';
@@ -76,6 +78,35 @@ export function useVoiceChat({
   const analysersRef = useRef<Map<string, AnalyserEntry>>(new Map());
   const lastSpokeAtRef = useRef<Map<string, number>>(new Map());
   const lastSpeakersSigRef = useRef('');
+  const bgModeEnabledRef = useRef(false);
+
+  const enableBackgroundMic = useCallback(async () => {
+    if (!Capacitor.isNativePlatform() || bgModeEnabledRef.current) return;
+    try {
+      await BackgroundMode.requestNotificationsPermission().catch(() => {});
+      await BackgroundMode.requestMicrophonePermission();
+      await BackgroundMode.enable({
+        allowMicrophoneInBackground: true,
+        title: 'StudyBoard Voice Active',
+        text: 'Microphone is active for your study room',
+        silent: false,
+        resume: true,
+      });
+      bgModeEnabledRef.current = true;
+    } catch {
+      // Ignore if device denies foreground service or plugin unavailable
+    }
+  }, []);
+
+  const disableBackgroundMic = useCallback(async () => {
+    if (!Capacitor.isNativePlatform() || !bgModeEnabledRef.current) return;
+    bgModeEnabledRef.current = false;
+    try {
+      await BackgroundMode.disable();
+    } catch {
+      // Ignore cleanup errors
+    }
+  }, []);
 
   const syncRemoteStreamsState = useCallback(() => {
     const list: RemoteAudioStream[] = [];
@@ -286,7 +317,8 @@ export function useVoiceChat({
     isMutedRef.current = true;
     setIsMuted(true);
     setIsRequestingMic(false);
-  }, []);
+    void disableBackgroundMic();
+  }, [disableBackgroundMic]);
 
   // Cleanup when leaving room or unmounting
   useEffect(() => {
@@ -482,6 +514,7 @@ export function useVoiceChat({
           isMutedRef.current = false;
           setIsMuted(false);
           onSyncMicStateRef.current(false);
+          void enableBackgroundMic();
           onToastRef.current('Microphone is live', 'success');
         } catch (err) {
           const domErr = err as { name?: string };
@@ -525,6 +558,7 @@ export function useVoiceChat({
       isMutedRef.current = false;
       setIsMuted(false);
       onSyncMicStateRef.current(false);
+      void enableBackgroundMic();
       return;
     }
 
@@ -538,7 +572,15 @@ export function useVoiceChat({
     isMutedRef.current = true;
     setIsMuted(true);
     onSyncMicStateRef.current(true);
-  }, [attachAnalyser, callPeerWithVoice, ensureAudioContext, isRequestingMic]);
+    void disableBackgroundMic();
+  }, [
+    attachAnalyser,
+    callPeerWithVoice,
+    disableBackgroundMic,
+    enableBackgroundMic,
+    ensureAudioContext,
+    isRequestingMic,
+  ]);
 
   return {
     isMuted,

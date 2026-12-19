@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { Minimize, X } from 'lucide-react';
 import type { MediaConnection } from 'peerjs';
 import {
   ActiveSpeakerOverlay,
@@ -9,6 +9,7 @@ import { BottomToolbar } from './components/BottomToolbar';
 import { ChatDrawer } from './components/ChatDrawer';
 import { LobbyScreen } from './components/LobbyScreen';
 import { PageStrip } from './components/PageStrip';
+import { SideNotepadDrawer } from './components/SideNotepadDrawer';
 import { TopBar } from './components/TopBar';
 import { UsersDrawer } from './components/UsersDrawer';
 import { VideoTilesOverlay } from './components/VideoTilesOverlay';
@@ -36,6 +37,13 @@ import {
   uid,
 } from './utils/mediaProcessor';
 import { exportBoardsToPdf } from './utils/pdfExporter';
+import {
+  deleteSavedRoom,
+  getAllSavedRooms,
+  renameSavedRoom,
+  saveRoom,
+  type SavedRoomRecord,
+} from './utils/savedRoomsDb';
 
 const NAME_STORAGE_KEY = 'studyboard_display_name';
 
@@ -75,11 +83,26 @@ export default function App() {
   const [clearInkOnPageChange, setClearInkOnPageChange] = useState(false);
   const [isRenderingPage, setIsRenderingPage] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [sideNotepadOpen, setSideNotepadOpen] = useState(false);
+  const [isFocusMode, setIsFocusMode] = useState(false);
+  const [savedRooms, setSavedRooms] = useState<SavedRoomRecord[]>([]);
+  const [isRoomSaved, setIsRoomSaved] = useState(false);
+  const [savedRoomName, setSavedRoomName] = useState('');
+  const [saveModalOpen, setSaveModalOpen] = useState(false);
+  const [saveNameDraft, setSaveNameDraft] = useState('');
+  const [unsaveModalOpen, setUnsaveModalOpen] = useState(false);
+  const [isSavingRoomOp, setIsSavingRoomOp] = useState(false);
 
   const canvasRef = useRef<WhiteboardCanvasHandle | null>(null);
   const pdfDocsRef = useRef<Map<string, PDFDocumentProxy>>(new Map());
   const boardStateRef = useRef<BoardState | null>(null);
   const chatOpenRef = useRef(false);
+  const autoSaveTimerRef = useRef<number | null>(null);
+  const skipNextAutoSaveRef = useRef(false);
+  const isRoomSavedRef = useRef(false);
+  const savedRoomNameRef = useRef('');
+  const roomCodeRef = useRef('');
+  const isHostRef = useRef(false);
 
   useEffect(() => {
     chatOpenRef.current = chatDrawerOpen;
@@ -117,15 +140,20 @@ export default function App() {
     pushToast,
     dismissToast,
     createRoom,
+    rehostRoom,
     joinRoom,
     leaveRoom,
     syncMicState,
     syncCamState,
     commitStroke,
+    removeStroke,
     commitShape,
     removeShape,
     commitText,
     removeText,
+    upsertStickyNote,
+    removeStickyNote,
+    setBoardSideNote,
     undoLastAction,
     addMediaItems,
     upsertMedia,
@@ -135,6 +163,8 @@ export default function App() {
     addBoardPage,
     selectBoardPage,
     deleteBoardPage,
+    renameBoardPage,
+    toggleBoardStar,
     setBoardBackground,
     clearBoard,
     restoreSession,
@@ -206,6 +236,116 @@ export default function App() {
   }, [handleIncomingCall, handleIncomingVideoCall]);
 
   boardStateRef.current = boardState;
+  isRoomSavedRef.current = isRoomSaved;
+  savedRoomNameRef.current = savedRoomName;
+  roomCodeRef.current = roomCode;
+  isHostRef.current = isHost;
+
+  const refreshSavedRooms = useCallback(async () => {
+    try {
+      const list = await getAllSavedRooms();
+      setSavedRooms(list);
+    } catch (err) {
+      pushToast(
+        err instanceof Error
+          ? err.message
+          : 'Could not load saved rooms from device storage.',
+        'error'
+      );
+    }
+  }, [pushToast]);
+
+  useEffect(() => {
+    if (!inRoom) {
+      void refreshSavedRooms();
+    }
+  }, [inRoom, refreshSavedRooms]);
+
+  // Debounced auto-save to IndexedDB while Save Room is ON
+  useEffect(() => {
+    if (!inRoom || !isRoomSaved || !roomCode) {
+      return;
+    }
+
+    if (skipNextAutoSaveRef.current) {
+      skipNextAutoSaveRef.current = false;
+      return;
+    }
+
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+    }
+
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      const currentState = boardStateRef.current;
+      if (!currentState || !isRoomSavedRef.current || !roomCodeRef.current) {
+        return;
+      }
+      void saveRoom({
+        roomCode: roomCodeRef.current,
+        roomName:
+          savedRoomNameRef.current || `Study Room (${roomCodeRef.current})`,
+        boards: currentState.boards,
+        activeBoardId: currentState.activeBoardId,
+        lastSavedAt: Date.now(),
+        role: isHostRef.current ? 'host' : 'guest',
+      }).catch((err) => {
+        pushToast(
+          err instanceof Error
+            ? err.message
+            : 'Auto-save to local storage failed.',
+          'error'
+        );
+      });
+    }, 1000);
+
+    return () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+    };
+  }, [boardState, inRoom, isRoomSaved, pushToast, roomCode]);
+
+  // Flush pending auto-save immediately if app goes to background
+  useEffect(() => {
+    const flushPendingSave = () => {
+      if (
+        autoSaveTimerRef.current !== null &&
+        isRoomSavedRef.current &&
+        roomCodeRef.current &&
+        boardStateRef.current
+      ) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+        void saveRoom({
+          roomCode: roomCodeRef.current,
+          roomName:
+            savedRoomNameRef.current || `Study Room (${roomCodeRef.current})`,
+          boards: boardStateRef.current.boards,
+          activeBoardId: boardStateRef.current.activeBoardId,
+          lastSavedAt: Date.now(),
+          role: isHostRef.current ? 'host' : 'guest',
+        }).catch(() => {
+          // ignore background flush errors
+        });
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingSave();
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', flushPendingSave);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', flushPendingSave);
+    };
+  }, []);
 
   const activePage: BoardPage =
     boardState.boards.find((b) => b.id === boardState.activeBoardId) ||
@@ -322,6 +462,10 @@ export default function App() {
     } catch {
       // ignore storage errors
     }
+    setIsRoomSaved(false);
+    setSavedRoomName('');
+    setSaveModalOpen(false);
+    setUnsaveModalOpen(false);
     createRoom(name);
   };
 
@@ -331,19 +475,174 @@ export default function App() {
     } catch {
       // ignore storage errors
     }
+    setIsRoomSaved(false);
+    setSavedRoomName('');
+    setSaveModalOpen(false);
+    setUnsaveModalOpen(false);
     joinRoom(name, code);
   };
 
-  const handleLeaveRoom = () => {
+  const handleOpenSavedRoom = (name: string, savedRoom: SavedRoomRecord) => {
+    try {
+      localStorage.setItem(NAME_STORAGE_KEY, name);
+    } catch {
+      // ignore storage errors
+    }
+    skipNextAutoSaveRef.current = true;
+    setIsRoomSaved(true);
+    setSavedRoomName(savedRoom.roomName);
+    setSaveModalOpen(false);
+    setUnsaveModalOpen(false);
+    rehostRoom(name, savedRoom);
+  };
+
+  const handleRenameSavedRoom = async (code: string, newName: string) => {
+    try {
+      const updated = await renameSavedRoom(code, newName);
+      if (updated) {
+        setSavedRooms((prev) =>
+          prev.map((r) => (r.roomCode === updated.roomCode ? updated : r))
+        );
+        pushToast(`Renamed room to "${updated.roomName}"`, 'success');
+      }
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Failed to rename saved room.',
+        'error'
+      );
+    }
+  };
+
+  const handleDeleteSavedRoom = async (code: string) => {
+    try {
+      await deleteSavedRoom(code);
+      setSavedRooms((prev) => prev.filter((r) => r.roomCode !== code));
+      pushToast('Removed from Saved Rooms', 'neutral');
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Failed to delete saved room.',
+        'error'
+      );
+    }
+  };
+
+  const handleToggleSaveRoom = () => {
+    if (isRoomSaved) {
+      setUnsaveModalOpen(true);
+    } else {
+      setSaveNameDraft(
+        savedRoomName ||
+          (activePage.name !== 'Page 1' ? activePage.name : '')
+      );
+      setSaveModalOpen(true);
+    }
+  };
+
+  const handleConfirmSaveRoom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!roomCode || isSavingRoomOp) return;
+    const finalName =
+      saveNameDraft.trim().slice(0, 60) || `Study Room (${roomCode})`;
+    setIsSavingRoomOp(true);
+    try {
+      await saveRoom({
+        roomCode,
+        roomName: finalName,
+        boards: boardState.boards,
+        activeBoardId: boardState.activeBoardId,
+        lastSavedAt: Date.now(),
+        role: isHost ? 'host' : 'guest',
+      });
+      skipNextAutoSaveRef.current = true;
+      setIsRoomSaved(true);
+      setSavedRoomName(finalName);
+      setSaveModalOpen(false);
+      pushToast(`Saved "${finalName}" to this device`, 'success');
+      void refreshSavedRooms();
+    } catch (err) {
+      pushToast(
+        err instanceof Error
+          ? err.message
+          : 'Could not save room to device storage.',
+        'error'
+      );
+    } finally {
+      setIsSavingRoomOp(false);
+    }
+  };
+
+  const handleConfirmUnsaveRoom = async () => {
+    if (!roomCode || isSavingRoomOp) return;
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    setIsSavingRoomOp(true);
+    try {
+      await deleteSavedRoom(roomCode);
+      setIsRoomSaved(false);
+      setSavedRoomName('');
+      setUnsaveModalOpen(false);
+      pushToast('Removed from Saved Rooms (now temporary)', 'neutral');
+      void refreshSavedRooms();
+    } catch (err) {
+      pushToast(
+        err instanceof Error
+          ? err.message
+          : 'Could not remove saved room from storage.',
+        'error'
+      );
+    } finally {
+      setIsSavingRoomOp(false);
+    }
+  };
+
+  const handleLeaveRoom = async () => {
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    if (isRoomSaved && roomCode) {
+      try {
+        await saveRoom({
+          roomCode,
+          roomName: savedRoomName || `Study Room (${roomCode})`,
+          boards: boardState.boards,
+          activeBoardId: boardState.activeBoardId,
+          lastSavedAt: Date.now(),
+          role: isHost ? 'host' : 'guest',
+        });
+      } catch {
+        // ignore final save failure on leave
+      }
+    }
+
     pdfDocsRef.current.clear();
     setSelectedMediaId(null);
     setSelectedShapeId(null);
     setUsersDrawerOpen(false);
     setChatDrawerOpen(false);
+    setSideNotepadOpen(false);
+    setIsFocusMode(false);
     setUnreadChatCount(0);
     setClearModalOpen(false);
+    setSaveModalOpen(false);
+    setUnsaveModalOpen(false);
+    setIsRoomSaved(false);
+    setSavedRoomName('');
     leaveRoom();
   };
+
+  useEffect(() => {
+    if (!isFocusMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsFocusMode(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFocusMode]);
 
   const handleCopyCode = async () => {
     if (!roomCode) return;
@@ -628,13 +927,21 @@ export default function App() {
           typeof p.name === 'string' && p.name.trim()
             ? p.name
             : `Page ${idx + 1}`,
+        starred: Boolean(p.starred),
         strokes: Array.isArray(p.strokes) ? p.strokes : [],
         shapes: Array.isArray(p.shapes) ? p.shapes : [],
         textItems: Array.isArray(p.textItems) ? p.textItems : [],
+        stickyNotes: Array.isArray(p.stickyNotes) ? p.stickyNotes : [],
+        sideNote:
+          p.sideNote && typeof p.sideNote.content === 'string'
+            ? p.sideNote
+            : { content: '', updatedAt: 0 },
         mediaItems: Array.isArray(p.mediaItems) ? p.mediaItems : [],
         backgroundStyle:
           p.backgroundStyle === 'ruled' ||
           p.backgroundStyle === 'grid' ||
+          p.backgroundStyle === 'dotted' ||
+          p.backgroundStyle === 'cornell' ||
           p.backgroundStyle === 'blackboard'
             ? p.backgroundStyle
             : 'blank',
@@ -725,68 +1032,98 @@ export default function App() {
         initialRoomCode={initialRoomCode}
         status={status}
         errorMessage={errorMessage}
+        savedRooms={savedRooms}
+        toasts={toasts}
+        onDismissToast={dismissToast}
         onCreateRoom={handleCreateRoom}
         onJoinRoom={handleJoinRoom}
+        onOpenSavedRoom={handleOpenSavedRoom}
+        onRenameSavedRoom={handleRenameSavedRoom}
+        onDeleteSavedRoom={handleDeleteSavedRoom}
       />
     );
   }
 
   return (
     <div className="flex h-dvh w-screen flex-col overflow-hidden bg-slate-50 select-none">
-      {/* Zone 1: Fixed Top Header Bar + Multi-Page & Grid Strip */}
-      <TopBar
-        roomCode={roomCode}
-        status={status}
-        userCount={users.length}
-        unreadChatCount={unreadChatCount}
-        isMicMuted={isMicMuted}
-        isRequestingMic={isRequestingMic}
-        isCamOn={isCamOn}
-        isRequestingCam={isRequestingCam}
-        isExportingPdf={isExportingPdf}
-        copied={copiedCode}
-        onCopyCode={handleCopyCode}
-        onShareRoom={handleShareRoom}
-        onToggleCamera={toggleCamera}
-        onToggleMic={toggleMic}
-        onToggleChat={() => {
-          setUsersDrawerOpen(false);
-          setChatDrawerOpen((prev) => !prev);
-        }}
-        onToggleUsers={() => {
-          setChatDrawerOpen(false);
-          setUsersDrawerOpen((prev) => !prev);
-        }}
-        onExportPng={() => {
-          canvasRef.current?.exportPng(
-            `studyboard-${roomCode}-${activePage.name.toLowerCase().replace(/\s+/g, '-')}.png`
-          );
-          pushToast('Saved page as PNG', 'success');
-        }}
-        onExportPagePdf={handleExportPagePdf}
-        onExportAllPdf={handleExportAllPdf}
-        onSaveSession={handleSaveSession}
-        onLoadSessionFile={handleLoadSessionFile}
-        onRequestClear={() => setClearModalOpen(true)}
-        onLeave={handleLeaveRoom}
-      />
+      {/* Zone 1: Fixed Top Header Bar + Multi-Page & Grid Strip (hidden in Focus Mode) */}
+      {!isFocusMode && (
+        <>
+          <TopBar
+            roomCode={roomCode}
+            status={status}
+            userCount={users.length}
+            unreadChatCount={unreadChatCount}
+            isMicMuted={isMicMuted}
+            isRequestingMic={isRequestingMic}
+            isCamOn={isCamOn}
+            isRequestingCam={isRequestingCam}
+            isExportingPdf={isExportingPdf}
+            copied={copiedCode}
+            isRoomSaved={isRoomSaved}
+            savedRoomName={savedRoomName}
+            onToggleSaveRoom={handleToggleSaveRoom}
+            onCopyCode={handleCopyCode}
+            onShareRoom={handleShareRoom}
+            onToggleCamera={toggleCamera}
+            onToggleMic={toggleMic}
+            onToggleChat={() => {
+              setUsersDrawerOpen(false);
+              setSideNotepadOpen(false);
+              setChatDrawerOpen((prev) => !prev);
+            }}
+            onToggleUsers={() => {
+              setChatDrawerOpen(false);
+              setSideNotepadOpen(false);
+              setUsersDrawerOpen((prev) => !prev);
+            }}
+            onExportPng={() => {
+              canvasRef.current?.exportPng(
+                `studyboard-${roomCode}-${activePage.name.toLowerCase().replace(/\s+/g, '-')}.png`
+              );
+              pushToast('Saved page as PNG', 'success');
+            }}
+            onExportPagePdf={handleExportPagePdf}
+            onExportAllPdf={handleExportAllPdf}
+            onSaveSession={handleSaveSession}
+            onLoadSessionFile={handleLoadSessionFile}
+            onRequestClear={() => setClearModalOpen(true)}
+            onLeave={handleLeaveRoom}
+          />
 
-      <PageStrip
-        boards={boardState.boards}
-        activeBoardId={activePage.id}
-        activeBackground={activePage.backgroundStyle}
-        onSelectPage={selectBoardPage}
-        onAddPage={() => addBoardPage(true)}
-        onDeletePage={deleteBoardPage}
-        onChangeBackground={(style) => {
-          setBoardBackground(activePage.id, style);
-          if (style === 'blackboard' && inkColor === '#0F172A') {
-            setInkColor('#F8FAFC');
-          } else if (style !== 'blackboard' && inkColor === '#F8FAFC') {
-            setInkColor('#0F172A');
-          }
-        }}
-      />
+          <PageStrip
+            boards={boardState.boards}
+            activeBoardId={activePage.id}
+            activeBackground={activePage.backgroundStyle}
+            sideNotepadOpen={sideNotepadOpen}
+            hasActiveSideNote={Boolean(activePage.sideNote?.content.trim())}
+            onSelectPage={selectBoardPage}
+            onAddPage={() => addBoardPage(true)}
+            onDeletePage={deleteBoardPage}
+            onRenamePage={renameBoardPage}
+            onToggleStar={toggleBoardStar}
+            onChangeBackground={(style) => {
+              setBoardBackground(activePage.id, style);
+              if (style === 'blackboard' && inkColor === '#0F172A') {
+                setInkColor('#F8FAFC');
+              } else if (style !== 'blackboard' && inkColor === '#F8FAFC') {
+                setInkColor('#0F172A');
+              }
+            }}
+            onToggleSideNotepad={() => {
+              setUsersDrawerOpen(false);
+              setChatDrawerOpen(false);
+              setSideNotepadOpen((prev) => !prev);
+            }}
+            onEnterFocusMode={() => {
+              setUsersDrawerOpen(false);
+              setChatDrawerOpen(false);
+              setSideNotepadOpen(false);
+              setIsFocusMode(true);
+            }}
+          />
+        </>
+      )}
 
       {/* Zone 2: Main Whiteboard Workspace */}
       <main className="relative min-h-0 flex-1 overflow-hidden">
@@ -805,18 +1142,35 @@ export default function App() {
           onSelectMedia={setSelectedMediaId}
           onSelectShapeItem={setSelectedShapeId}
           onCommitStroke={commitStroke}
+          onRemoveStroke={removeStroke}
           onCommitShape={commitShape}
           onRemoveShape={(boardId, shapeId) =>
             removeShape(boardId, shapeId, true)
           }
           onCommitText={commitText}
           onRemoveText={removeText}
+          onUpsertSticky={upsertStickyNote}
+          onRemoveSticky={(boardId, stickyId) =>
+            removeStickyNote(boardId, stickyId, true)
+          }
           onTransformMedia={transformMedia}
           onLaserPoint={emitLaserPoint}
           onScaleChange={setScale}
         />
 
-        {(activeSpeakers.length > 0 || toasts.length > 0) && (
+        {isFocusMode && (
+          <button
+            type="button"
+            onClick={() => setIsFocusMode(false)}
+            aria-label="Exit Focus Mode"
+            className="fixed right-[max(0.75rem,env(safe-area-inset-right))] top-[max(0.75rem,env(safe-area-inset-top))] z-40 flex h-10 items-center gap-1.5 rounded-full border border-slate-200 bg-white/95 px-3.5 text-xs font-semibold text-slate-800 shadow-lg backdrop-blur-sm transition-colors hover:bg-slate-50 active:scale-95"
+          >
+            <Minimize className="h-3.5 w-3.5 text-blue-600" />
+            <span>Exit Focus</span>
+          </button>
+        )}
+
+        {!isFocusMode && (activeSpeakers.length > 0 || toasts.length > 0) && (
           <div className="pointer-events-none absolute inset-x-3 top-2.5 z-20 flex flex-col items-center gap-1.5">
             <ActiveSpeakerOverlay speakers={activeSpeakers} />
 
@@ -839,58 +1193,72 @@ export default function App() {
           </div>
         )}
 
-        <VideoTilesOverlay
-          localStream={localVideoStream}
-          facingMode={facingMode}
-          remoteStreams={remoteVideoStreams}
-          myName={myName}
-          myColor={myUserColor}
-          onFlipCamera={flipCamera}
-        />
+        {!isFocusMode && (
+          <VideoTilesOverlay
+            localStream={localVideoStream}
+            facingMode={facingMode}
+            remoteStreams={remoteVideoStreams}
+            myName={myName}
+            myColor={myUserColor}
+            onFlipCamera={flipCamera}
+          />
+        )}
 
         <RemoteAudioPlayers streams={remoteStreams} />
       </main>
 
-      {/* Zone 3: Bottom Control Area */}
-      <BottomToolbar
-        activeTool={activeTool}
-        lastShape={lastShape}
-        inkColor={inkColor}
-        penSize={penSize}
-        highlighterSize={highlighterSize}
-        shapeSize={shapeSize}
-        eraserSize={eraserSize}
-        mediaItems={activePage.mediaItems}
-        hasShapes={activePage.shapes.length > 0}
-        activeMedia={activeMedia}
-        activeMediaIndex={activeMediaIndex}
-        selectedShape={selectedShape}
-        canControlPdfPages={canControlPdfPages}
-        isRenderingPage={isRenderingPage}
-        clearInkOnPageChange={clearInkOnPageChange}
-        scale={scale}
-        onSelectTool={setActiveTool}
-        onSelectShape={(shape) => {
-          setLastShape(shape);
-          setActiveTool(shape);
-        }}
-        onSelectColor={setInkColor}
-        onChangePenSize={setPenSize}
-        onChangeHighlighterSize={setHighlighterSize}
-        onChangeShapeSize={setShapeSize}
-        onChangeEraserSize={setEraserSize}
-        onUndo={handleUndo}
-        onUploadFiles={handleUploadFiles}
-        onZoomIn={() => canvasRef.current?.zoomIn()}
-        onZoomOut={() => canvasRef.current?.zoomOut()}
-        onResetView={() => canvasRef.current?.resetView()}
-        onCycleMedia={handleCycleMedia}
-        onToggleClearInk={setClearInkOnPageChange}
-        onPrevPage={() => handleFlipPdfPage(-1)}
-        onNextPage={() => handleFlipPdfPage(1)}
-        onRemoveMedia={handleRemoveMedia}
-        onDeleteSelectedShape={handleDeleteSelectedShape}
-        onDeselectShape={() => setSelectedShapeId(null)}
+      {/* Zone 3: Bottom Control Area (hidden in Focus Mode) */}
+      {!isFocusMode && (
+        <BottomToolbar
+          activeTool={activeTool}
+          lastShape={lastShape}
+          inkColor={inkColor}
+          penSize={penSize}
+          highlighterSize={highlighterSize}
+          shapeSize={shapeSize}
+          eraserSize={eraserSize}
+          mediaItems={activePage.mediaItems}
+          hasShapes={activePage.shapes.length > 0}
+          activeMedia={activeMedia}
+          activeMediaIndex={activeMediaIndex}
+          selectedShape={selectedShape}
+          canControlPdfPages={canControlPdfPages}
+          isRenderingPage={isRenderingPage}
+          clearInkOnPageChange={clearInkOnPageChange}
+          scale={scale}
+          onSelectTool={setActiveTool}
+          onSelectShape={(shape) => {
+            setLastShape(shape);
+            setActiveTool(shape);
+          }}
+          onSelectColor={setInkColor}
+          onChangePenSize={setPenSize}
+          onChangeHighlighterSize={setHighlighterSize}
+          onChangeShapeSize={setShapeSize}
+          onChangeEraserSize={setEraserSize}
+          onUndo={handleUndo}
+          onAddStickyNote={() => canvasRef.current?.createStickyNote()}
+          onUploadFiles={handleUploadFiles}
+          onZoomIn={() => canvasRef.current?.zoomIn()}
+          onZoomOut={() => canvasRef.current?.zoomOut()}
+          onResetView={() => canvasRef.current?.resetView()}
+          onCycleMedia={handleCycleMedia}
+          onToggleClearInk={setClearInkOnPageChange}
+          onPrevPage={() => handleFlipPdfPage(-1)}
+          onNextPage={() => handleFlipPdfPage(1)}
+          onRemoveMedia={handleRemoveMedia}
+          onDeleteSelectedShape={handleDeleteSelectedShape}
+          onDeselectShape={() => setSelectedShapeId(null)}
+        />
+      )}
+
+      {/* Slide-over Per-Page Side Notepad */}
+      <SideNotepadDrawer
+        isOpen={sideNotepadOpen && !isFocusMode}
+        pageName={activePage.name}
+        sideNote={activePage.sideNote || { content: '', updatedAt: 0 }}
+        onChangeContent={(content) => setBoardSideNote(activePage.id, content)}
+        onClose={() => setSideNotepadOpen(false)}
       />
 
       {/* Slide-over Participants Drawer */}
@@ -974,6 +1342,119 @@ export default function App() {
                 className="h-11 w-full rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50"
               >
                 Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Save Room Name Modal */}
+      {saveModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="save-room-modal-title"
+        >
+          <form
+            onSubmit={handleConfirmSaveRoom}
+            className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl"
+          >
+            <h2
+              id="save-room-modal-title"
+              className="font-[var(--font-display)] text-lg font-bold text-slate-900"
+            >
+              Save This Room
+            </h2>
+            <p className="mt-1.5 text-sm text-slate-600">
+              Keep{' '}
+              <span className="font-mono font-semibold text-slate-800">
+                {roomCode}
+              </span>{' '}
+              on this device with auto-save so you can reopen or rehost it later.
+            </p>
+
+            <div className="mt-4">
+              <label
+                htmlFor="save-room-name-input"
+                className="block text-xs font-semibold uppercase tracking-wide text-slate-500"
+              >
+                Room Name
+              </label>
+              <input
+                id="save-room-name-input"
+                type="text"
+                maxLength={60}
+                autoFocus
+                value={saveNameDraft}
+                onChange={(e) => setSaveNameDraft(e.target.value)}
+                placeholder="e.g., Electrical Machines Notes"
+                disabled={isSavingRoomOp}
+                className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                disabled={isSavingRoomOp}
+                onClick={() => setSaveModalOpen(false)}
+                className="h-11 flex-1 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingRoomOp}
+                className="h-11 flex-1 rounded-xl bg-blue-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60"
+              >
+                {isSavingRoomOp ? 'Saving...' : 'Save Room'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Confirm Stop Saving Room Modal */}
+      {unsaveModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="unsave-room-modal-title"
+        >
+          <div className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <h2
+              id="unsave-room-modal-title"
+              className="font-[var(--font-display)] text-lg font-bold text-slate-900"
+            >
+              Stop Saving Room?
+            </h2>
+            <p className="mt-2 text-sm text-slate-600">
+              This will delete{' '}
+              <span className="font-semibold text-slate-800">
+                {savedRoomName || roomCode}
+              </span>{' '}
+              from your device&apos;s Saved Rooms. Your current live session will
+              stay open until you leave.
+            </p>
+
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                disabled={isSavingRoomOp}
+                onClick={() => setUnsaveModalOpen(false)}
+                className="h-11 flex-1 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+              >
+                Keep Saved
+              </button>
+              <button
+                type="button"
+                disabled={isSavingRoomOp}
+                onClick={() => void handleConfirmUnsaveRoom()}
+                className="h-11 flex-1 rounded-xl bg-red-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-60"
+              >
+                {isSavingRoomOp ? 'Removing...' : 'Remove'}
               </button>
             </div>
           </div>

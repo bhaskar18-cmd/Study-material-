@@ -10,7 +10,15 @@ export type ToolType =
   | 'pan'
   | 'moveMedia';
 
-export type BackgroundStyle = 'blank' | 'ruled' | 'grid' | 'blackboard';
+export type BackgroundStyle =
+  | 'blank'
+  | 'ruled'
+  | 'grid'
+  | 'dotted'
+  | 'cornell'
+  | 'blackboard';
+
+export type StickyColor = 'yellow' | 'blue' | 'green' | 'pink';
 
 export interface Point {
   x: number;
@@ -52,6 +60,26 @@ export interface TextObject {
   createdAt: number;
 }
 
+export interface StickyNoteObject {
+  id: string;
+  userId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color: StickyColor;
+  title: string;
+  content: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SideNoteData {
+  content: string;
+  updatedAt: number;
+  updatedBy?: string;
+}
+
 export interface MediaObject {
   id: string;
   type: 'image' | 'pdf-page';
@@ -72,9 +100,12 @@ export interface MediaObject {
 export interface BoardPage {
   id: string;
   name: string;
+  starred?: boolean;
   strokes: StrokeObject[];
   shapes: ShapeObject[];
   textItems: TextObject[];
+  stickyNotes: StickyNoteObject[];
+  sideNote: SideNoteData;
   mediaItems: MediaObject[];
   backgroundStyle: BackgroundStyle;
 }
@@ -151,6 +182,9 @@ export type SyncMessage =
   | { type: 'SHAPE_REMOVE'; boardId: string; shapeId: string }
   | { type: 'TEXT_UPSERT'; boardId: string; textObj: TextObject }
   | { type: 'TEXT_REMOVE'; boardId: string; textId: string }
+  | { type: 'STICKY_UPSERT'; boardId: string; sticky: StickyNoteObject }
+  | { type: 'STICKY_REMOVE'; boardId: string; stickyId: string }
+  | { type: 'BOARD_SIDE_NOTE_SET'; boardId: string; sideNote: SideNoteData }
   | { type: 'MEDIA_ADD'; boardId: string; items: MediaObject[] }
   | {
       type: 'MEDIA_UPSERT';
@@ -178,6 +212,8 @@ export type SyncMessage =
   | { type: 'BOARD_PAGE_ADD'; page: BoardPage; switchTo?: boolean }
   | { type: 'BOARD_PAGE_SELECT'; boardId: string }
   | { type: 'BOARD_PAGE_DELETE'; boardId: string }
+  | { type: 'BOARD_PAGE_RENAME'; boardId: string; name: string }
+  | { type: 'BOARD_PAGE_STAR_SET'; boardId: string; starred: boolean }
   | {
       type: 'BOARD_BACKGROUND_SET';
       boardId: string;

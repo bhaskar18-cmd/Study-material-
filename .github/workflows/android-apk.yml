@@ -91,7 +91,7 @@ jobs:
           }
           EOF
 
-      - name: Ensure Android network, audio, and camera permissions in AndroidManifest.xml
+      - name: Ensure Android network, audio, background, and camera permissions in AndroidManifest.xml
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if [ -f "$MANIFEST" ]; then
@@ -109,6 +109,15 @@ jobs:
             fi
             if ! grep -q "android.permission.CAMERA" "$MANIFEST"; then
               sed -i 's|<application|<uses-permission android:name="android.permission.CAMERA" />\n    <application|' "$MANIFEST"
+            fi
+            if ! grep -q "android.permission.FOREGROUND_SERVICE\"" "$MANIFEST"; then
+              sed -i 's|<application|<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <application|' "$MANIFEST"
+            fi
+            if ! grep -q "android.permission.FOREGROUND_SERVICE_MICROPHONE" "$MANIFEST"; then
+              sed -i 's|<application|<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />\n    <application|' "$MANIFEST"
+            fi
+            if ! grep -q "android.permission.POST_NOTIFICATIONS" "$MANIFEST"; then
+              sed -i 's|<application|<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <application|' "$MANIFEST"
             fi
           fi
 

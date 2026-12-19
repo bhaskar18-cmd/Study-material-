@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
+  Bookmark,
   Check,
   Copy,
   Download,
@@ -31,6 +32,9 @@ interface TopBarProps {
   isRequestingCam: boolean;
   isExportingPdf: boolean;
   copied: boolean;
+  isRoomSaved: boolean;
+  savedRoomName: string;
+  onToggleSaveRoom: () => void;
   onCopyCode: () => void;
   onShareRoom: () => void;
   onToggleCamera: () => void;
@@ -57,6 +61,9 @@ export function TopBar({
   isRequestingCam,
   isExportingPdf,
   copied,
+  isRoomSaved,
+  savedRoomName,
+  onToggleSaveRoom,
   onCopyCode,
   onShareRoom,
   onToggleCamera,
@@ -153,10 +160,20 @@ export function TopBar({
           <button
             type="button"
             onClick={onCopyCode}
-            title="Copy room code"
+            title={
+              isRoomSaved && savedRoomName
+                ? `${savedRoomName} (${roomCode}) — Copy code`
+                : 'Copy room code'
+            }
             aria-label={`Copy room code ${roomCode}`}
             className="flex h-10 min-h-[40px] items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 font-mono text-xs font-semibold tracking-wide text-slate-900 transition-colors hover:bg-slate-100 active:scale-[0.98] whitespace-nowrap shrink-0 sm:gap-1.5 sm:px-3 sm:text-sm"
           >
+            {isRoomSaved && (
+              <Bookmark
+                className="h-3 w-3 shrink-0 fill-blue-600 text-blue-600"
+                aria-label="Saved room"
+              />
+            )}
             <span>{roomCode}</span>
             {copied ? (
               <Check className="h-3.5 w-3.5 text-emerald-600" />
@@ -275,8 +292,57 @@ export function TopBar({
               />
               <div
                 role="menu"
-                className="absolute right-0 top-12 z-50 w-60 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl"
+                className="absolute right-0 top-12 z-50 max-h-[calc(100dvh-5rem)] w-64 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl"
               >
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={isRoomSaved}
+                  onClick={() => {
+                    setMoreOpen(false);
+                    onToggleSaveRoom();
+                  }}
+                  className={`flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-left text-sm font-medium transition-colors ${
+                    isRoomSaved
+                      ? 'bg-blue-50 text-blue-800 hover:bg-blue-100'
+                      : 'text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <Bookmark
+                      className={`h-4 w-4 shrink-0 ${
+                        isRoomSaved
+                          ? 'fill-blue-600 text-blue-600'
+                          : 'text-slate-500'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div className="truncate font-semibold">
+                        {isRoomSaved ? 'Save Room: ON' : 'Save Room'}
+                      </div>
+                      <div className="truncate text-[11px] font-normal text-slate-500">
+                        {isRoomSaved
+                          ? savedRoomName || 'Auto-saving locally'
+                          : 'Temporary until you leave'}
+                      </div>
+                    </div>
+                  </div>
+                  <span
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                      isRoomSaved ? 'bg-blue-600' : 'bg-slate-300'
+                    }`}
+                    aria-hidden="true"
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                        isRoomSaved ? 'translate-x-4.5' : 'translate-x-1'
+                      }`}
+                    />
+                  </span>
+                </button>
+
+                <div className="my-1 h-px bg-slate-100" />
+
                 <button
                   type="button"
                   role="menuitem"
