@@ -29,6 +29,12 @@ jobs:
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
+      - name: Patch ProGuard config for Gradle 9 compatibility
+        run: |
+          if [ -f "node_modules/@anuradev/capacitor-background-mode/android/build.gradle" ]; then
+            sed -i "s/proguard-android\.txt/proguard-android-optimize.txt/g" node_modules/@anuradev/capacitor-background-mode/android/build.gradle
+          fi
+
       - name: Build web bundle
         run: npm run build
 
