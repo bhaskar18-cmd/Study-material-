@@ -1,0 +1,181 @@
+name: Build & Release Signed Android APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-android-apk:
+    name: Build & Publish Signed APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set release version
+        run: echo "VERSION=v1.0.${{ github.run_number }}" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Patch ProGuard config for Gradle 9 compatibility
+        run: |
+          if [ -f "node_modules/@anuradev/capacitor-background-mode/android/build.gradle" ]; then
+            sed -i "s/proguard-android\.txt/proguard-android-optimize.txt/g" node_modules/@anuradev/capacitor-background-mode/android/build.gradle
+          fi
+
+      - name: Build web bundle
+        run: npm run build
+
+      - name: Initialize & sync Capacitor Android
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Configure Google Maven Central Mirror (Avoid 429)
+        run: |
+          mkdir -p ~/.gradle
+          cat <<'EOF' > ~/.gradle/init.gradle
+          gradle.settingsEvaluated { settings ->
+            settings.pluginManagement.repositories {
+              all { repo ->
+                if (repo instanceof MavenArtifactRepository) {
+                  def url = repo.url.toString()
+                  if (url.startsWith('https://repo.maven.apache.org/maven2') || url.startsWith('https://repo1.maven.org/maven2')) {
+                    repo.url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+                  }
+                }
+              }
+            }
+            settings.dependencyResolutionManagement.repositories {
+              all { repo ->
+                if (repo instanceof MavenArtifactRepository) {
+                  def url = repo.url.toString()
+                  if (url.startsWith('https://repo.maven.apache.org/maven2') || url.startsWith('https://repo1.maven.org/maven2')) {
+                    repo.url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+                  }
+                }
+              }
+            }
+          }
+          allprojects {
+            buildscript {
+              repositories {
+                all { ArtifactRepository repo ->
+                  if (repo instanceof MavenArtifactRepository) {
+                    def url = repo.url.toString()
+                    if (url.startsWith('https://repo.maven.apache.org/maven2') || url.startsWith('https://repo1.maven.org/maven2')) {
+                      repo.url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+                    }
+                  }
+                }
+              }
+            }
+            repositories {
+              all { ArtifactRepository repo ->
+                if (repo instanceof MavenArtifactRepository) {
+                  def url = repo.url.toString()
+                  if (url.startsWith('https://repo.maven.apache.org/maven2') || url.startsWith('https://repo1.maven.org/maven2')) {
+                    repo.url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+                  }
+                }
+              }
+            }
+          }
+          EOF
+
+      - name: Ensure Android network, audio, background, and camera permissions in AndroidManifest.xml
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ]; then
+            if ! grep -q "android.permission.INTERNET" "$MANIFEST"; then
+              sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET" />\n    <application|' "$MANIFEST"
+            fi
+            if ! grep -q "android.permission.ACCESS_NETWORK_STATE" "$MANIFEST"; then
+              sed -i 's|<application|<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <application|' "$MANIFEST"
+            fi
+            if ! grep -q "android.permission.RECORD_AUDIO" "$MANIFEST"; then
+              sed -i 's|<application|<uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <application|' "$MANIFEST"
+            fi
+            if ! grep -q "android.permission.MODIFY_AUDIO_SETTINGS" "$MANIFEST"; then
+              sed -i 's|<application|<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <application|' "$MANIFEST"
+            fi
+            if ! grep -q "android.permission.CAMERA" "$MANIFEST"; then
+              sed -i 's|<application|<uses-permission android:name="android.permission.CAMERA" />\n    <application|' "$MANIFEST"
+            fi
+            if ! grep -q "android.permission.FOREGROUND_SERVICE\"" "$MANIFEST"; then
+              sed -i 's|<application|<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <application|' "$MANIFEST"
+            fi
+            if ! grep -q "android.permission.FOREGROUND_SERVICE_MICROPHONE" "$MANIFEST"; then
+              sed -i 's|<application|<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />\n    <application|' "$MANIFEST"
+            fi
+            if ! grep -q "android.permission.POST_NOTIFICATIONS" "$MANIFEST"; then
+              sed -i 's|<application|<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <application|' "$MANIFEST"
+            fi
+          fi
+
+      - name: Decode signing keystore & build signed Release APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "Error: Missing one or more required signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD)."
+            exit 1
+          fi
+
+          mkdir -p android/app
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > android/app/release.keystore
+
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease \
+            -Pandroid.injected.signing.store.file=release.keystore \
+            -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$KEY_PASSWORD" \
+            --no-daemon
+
+      - name: Remove decoded keystore
+        if: always()
+        run: rm -f android/app/release.keystore
+
+      - name: Rename release APK
+        run: |
+          APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "Error: Signed release APK not found at $APK_PATH"
+            exit 1
+          fi
+          mv "$APK_PATH" "StudyBoard-${VERSION}.apk"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.VERSION }}
+          name: StudyBoard ${{ env.VERSION }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: StudyBoard-${{ env.VERSION }}.apk
