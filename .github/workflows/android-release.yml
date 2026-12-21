@@ -35,6 +35,10 @@ jobs:
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
+      - name: Patch ProGuard config for Gradle 9 compatibility
+        run: |
+          find node_modules -name "build.gradle" -exec sed -i "s/proguard-android\.txt/proguard-android-optimize.txt/g" {} +
+
       - name: Build web bundle
         run: npm run build
 
@@ -44,6 +48,7 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
+          find android -name "build.gradle" -exec sed -i "s/proguard-android\.txt/proguard-android-optimize.txt/g" {} +
 
       - name: Decode signing keystore & build signed Release APK
         env:
