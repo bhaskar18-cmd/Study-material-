@@ -140,8 +140,13 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "Error: Missing one or more required signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD)."
+          MISSING=0
+          if [ -z "$KEYSTORE_BASE64" ]; then echo "MISSING: KEYSTORE_BASE64"; MISSING=1; fi
+          if [ -z "$KEYSTORE_PASSWORD" ]; then echo "MISSING: KEYSTORE_PASSWORD"; MISSING=1; fi
+          if [ -z "$KEY_ALIAS" ]; then echo "MISSING: KEY_ALIAS"; MISSING=1; fi
+          if [ -z "$KEY_PASSWORD" ]; then echo "MISSING: KEY_PASSWORD"; MISSING=1; fi
+          if [ "$MISSING" -eq 1 ]; then
+            echo "Error: Add the missing secret(s) above under Repository Settings -> Secrets and variables -> Actions -> Repository secrets."
             exit 1
           fi
 
