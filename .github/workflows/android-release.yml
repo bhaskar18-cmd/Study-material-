@@ -10,7 +10,8 @@ permissions:
   contents: write
 
 jobs:
-  build-release:
+  release-android-apk:
+    name: Build & Publish Signed APK
     runs-on: ubuntu-latest
 
     steps:
@@ -20,7 +21,7 @@ jobs:
       - name: Set up Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: '24'
 
       - name: Set up Java 21
         uses: actions/setup-java@v4
@@ -29,15 +30,16 @@ jobs:
           java-version: '21'
 
       - name: Set release version
-        id: version
-        run: echo "VERSION=v1.0.${{ github.run_number }}" >> $GITHUB_OUTPUT
+        run: echo "VERSION=v1.0.${{ github.run_number }}" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
       - name: Patch ProGuard config for Gradle 9 compatibility
         run: |
-          find node_modules -name "build.gradle" -exec sed -i "s/proguard-android\.txt/proguard-android-optimize.txt/g" {} +
+          if [ -f "node_modules/@anuradev/capacitor-background-mode/android/build.gradle" ]; then
+            sed -i "s/proguard-android\.txt/proguard-android-optimize.txt/g" node_modules/@anuradev/capacitor-background-mode/android/build.gradle
+          fi
 
       - name: Build web bundle
         run: npm run build
@@ -48,7 +50,88 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
-          find android -name "build.gradle" -exec sed -i "s/proguard-android\.txt/proguard-android-optimize.txt/g" {} +
+
+      - name: Ensure AndroidManifest permissions for mic, camera, and background audio
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if [ ! -f "$MANIFEST" ]; then
+            echo "Error: $MANIFEST not found after npx cap sync android"
+            exit 1
+          fi
+
+          add_permission() {
+            local PERM="$1"
+            if ! grep -Eq "android:name=[\"']${PERM}[\"']" "$MANIFEST"; then
+              sed -i "s|</manifest>|    <uses-permission android:name=\"${PERM}\" />\n</manifest>|" "$MANIFEST"
+              echo "Added: $PERM"
+            else
+              echo "Already present: $PERM"
+            fi
+          }
+
+          add_permission "android.permission.INTERNET"
+          add_permission "android.permission.ACCESS_NETWORK_STATE"
+          add_permission "android.permission.RECORD_AUDIO"
+          add_permission "android.permission.MODIFY_AUDIO_SETTINGS"
+          add_permission "android.permission.CAMERA"
+          add_permission "android.permission.FOREGROUND_SERVICE"
+          add_permission "android.permission.FOREGROUND_SERVICE_MICROPHONE"
+          add_permission "android.permission.POST_NOTIFICATIONS"
+
+          echo "=== Verified permissions in AndroidManifest.xml ==="
+          grep "uses-permission" "$MANIFEST"
+
+      - name: Configure Google Maven Central Mirror (Avoid 429)
+        run: |
+          mkdir -p ~/.gradle
+          cat <<'EOF' > ~/.gradle/init.gradle
+          gradle.settingsEvaluated { settings ->
+            settings.pluginManagement.repositories {
+              all { repo ->
+                if (repo instanceof MavenArtifactRepository) {
+                  def url = repo.url.toString()
+                  if (url.startsWith('https://repo.maven.apache.org/maven2') || url.startsWith('https://repo1.maven.org/maven2')) {
+                    repo.url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+                  }
+                }
+              }
+            }
+            settings.dependencyResolutionManagement.repositories {
+              all { repo ->
+                if (repo instanceof MavenArtifactRepository) {
+                  def url = repo.url.toString()
+                  if (url.startsWith('https://repo.maven.apache.org/maven2') || url.startsWith('https://repo1.maven.org/maven2')) {
+                    repo.url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+                  }
+                }
+              }
+            }
+          }
+          allprojects {
+            buildscript {
+              repositories {
+                all { ArtifactRepository repo ->
+                  if (repo instanceof MavenArtifactRepository) {
+                    def url = repo.url.toString()
+                    if (url.startsWith('https://repo.maven.apache.org/maven2') || url.startsWith('https://repo1.maven.org/maven2')) {
+                      repo.url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+                    }
+                  }
+                }
+              }
+            }
+            repositories {
+              all { ArtifactRepository repo ->
+                if (repo instanceof MavenArtifactRepository) {
+                  def url = repo.url.toString()
+                  if (url.startsWith('https://repo.maven.apache.org/maven2') || url.startsWith('https://repo1.maven.org/maven2')) {
+                    repo.url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+                  }
+                }
+              }
+            }
+          }
+          EOF
 
       - name: Decode signing keystore & build signed Release APK
         env:
@@ -57,13 +140,23 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          KEYSTORE_PATH="$GITHUB_WORKSPACE/android/app/release.keystore"
+          MISSING=0
+          if [ -z "$KEYSTORE_BASE64" ]; then echo "MISSING: KEYSTORE_BASE64"; MISSING=1; fi
+          if [ -z "$KEYSTORE_PASSWORD" ]; then echo "MISSING: KEYSTORE_PASSWORD"; MISSING=1; fi
+          if [ -z "$KEY_ALIAS" ]; then echo "MISSING: KEY_ALIAS"; MISSING=1; fi
+          if [ -z "$KEY_PASSWORD" ]; then echo "MISSING: KEY_PASSWORD"; MISSING=1; fi
+          if [ "$MISSING" -eq 1 ]; then
+            echo "Error: Add the missing secret(s) above under Repository Settings -> Secrets and variables -> Actions -> Repository secrets."
+            exit 1
+          fi
+
           mkdir -p "$GITHUB_WORKSPACE/android/app"
-          echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
-          chmod +x android/gradlew
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$GITHUB_WORKSPACE/android/app/release.keystore"
+
           cd android
+          chmod +x gradlew
           ./gradlew assembleRelease \
-            -Pandroid.injected.signing.store.file="$KEYSTORE_PATH" \
+            -Pandroid.injected.signing.store.file="$GITHUB_WORKSPACE/android/app/release.keystore" \
             -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
             -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
             -Pandroid.injected.signing.key.password="$KEY_PASSWORD" \
@@ -71,18 +164,23 @@ jobs:
 
       - name: Remove decoded keystore
         if: always()
-        run: rm -f "$GITHUB_WORKSPACE/android/app/release.keystore"
+        run: rm -f android/app/release.keystore
 
       - name: Rename release APK
         run: |
-          cp android/app/build/outputs/apk/release/app-release.apk "StudyBoard-${{ steps.version.outputs.VERSION }}.apk"
+          APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "Error: Signed release APK not found at $APK_PATH"
+            exit 1
+          fi
+          mv "$APK_PATH" "StudyBoard-${VERSION}.apk"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.version.outputs.VERSION }}
-          name: "StudyBoard ${{ steps.version.outputs.VERSION }}"
-          body: "Automated signed release build of StudyBoard."
-          files: "StudyBoard-${{ steps.version.outputs.VERSION }}.apk"
+          tag_name: ${{ env.VERSION }}
+          name: StudyBoard ${{ env.VERSION }}
           draft: false
           prerelease: false
+          generate_release_notes: true
+          files: StudyBoard-${{ env.VERSION }}.apk
